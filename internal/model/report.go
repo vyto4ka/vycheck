@@ -71,6 +71,7 @@ type StackReport struct {
 	GoogleGeo  GoogleGeoReport    `json:"google_geo"`
 	Geo        GeoConsensusReport `json:"geo"`
 	Reputation *ReputationReport  `json:"reputation,omitempty"`
+	RUAccess   *RUAccessReport    `json:"ru_access,omitempty"`
 	Services   []ServiceResult    `json:"services,omitempty"`
 	MTR        *MTRSummaryReport  `json:"mtr,omitempty"`
 }
@@ -354,3 +355,43 @@ type HWBench struct {
 	DiskBlocks          []DiskBlockResult `json:"disk_blocks,omitempty"`
 	DiskSkippedReason   string            `json:"disk_skipped_reason,omitempty"`
 }
+
+// CheburcheckSummary holds blocklist and CDN restriction findings from cheburcheck.ru/api/v1/check.
+type CheburcheckSummary struct {
+	Reachable       bool     `json:"reachable"`
+	Blocked         bool     `json:"blocked"`
+	RKNListed       bool     `json:"rkn_listed"`
+	BlockedSubnets  []string `json:"blocked_subnets,omitempty"`
+	CDNRestricted   []string `json:"cdn_restricted,omitempty"`
+	Whitelisted     bool     `json:"whitelisted"`
+	Complaints30d   int      `json:"complaints_30d"`
+	ScannerVerdicts []string `json:"scanner_verdicts,omitempty"`
+}
+
+// RUProbeNode represents a single external TCP/SSH probe from a Russian ISP/DC or European control node.
+type RUProbeNode struct {
+	Source  string  `json:"source"`         // "globalping" or "check-host"
+	Role    string  `json:"role"`           // "ru_isp", "ru_dc", "eu_ctrl"
+	City    string  `json:"city,omitempty"` // e.g. "Moscow", "Novosibirsk", "Frankfurt"
+	Network string  `json:"network"`        // e.g. "MTS", "Rostelecom", "ER-Telecom"
+	ASN     int     `json:"asn,omitempty"`
+	State   string  `json:"state"` // "open", "rst", "timeout"
+	RTTMs   float64 `json:"rtt_ms,omitempty"`
+}
+
+// RUAccessReport summarizes Cheburcheck.ru registry status and live inbound SSH reachability from Russia.
+type RUAccessReport struct {
+	SSHPort       int                `json:"ssh_port"`
+	SSHPortSource string             `json:"ssh_port_source"` // "cli", "ssh_env", "sshd_config", "default"
+	LocalSSHOpen  bool               `json:"local_ssh_open"`
+	SSHBanner     string             `json:"ssh_banner,omitempty"`
+	Verdict       string             `json:"verdict"` // "ok", "partial", "blocked_ru", "closed_firewall", "port_closed", "registry_warn", "unknown"
+	Summary       string             `json:"summary"`
+	EUControlOK   bool               `json:"eu_control_ok"`
+	RUTotal       int                `json:"ru_total"`
+	RUOpen        int                `json:"ru_open"`
+	Cheburcheck   CheburcheckSummary `json:"cheburcheck"`
+	SubnetStatus  string             `json:"subnet_status,omitempty"` // optional /24 status from Red Atlas
+	Probes        []RUProbeNode      `json:"probes,omitempty"`
+}
+

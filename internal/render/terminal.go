@@ -284,15 +284,180 @@ func renderStack(w io.Writer, st *model.StackReport, expectedCC string, opts Opt
 	}
 	_, _ = fmt.Fprintln(w, boxBottom(pal))
 
-	// Card B: Services & AI without login
+	// Card B: Inbound RF Reachability (Cheburcheck.ru + SSH TCP from Russian ISPs & DCs)
+	if st.RUAccess != nil {
+		renderRUAccessCard(w, famLabel, st.RUAccess, pal, en)
+	}
+
+	// Card C: Services & AI without login
 	if len(st.Services) > 0 {
 		renderServicesCard(w, famLabel, st.Services, pal, en)
 	}
 
-	// Card C: MTR Autonomous Systems Path
+	// Card D: MTR Autonomous Systems Path
 	if st.MTR != nil {
 		renderMTRCard(w, famLabel, st.Identity.ASN, st.MTR, opts.Detail, pal, en)
 	}
+}
+
+func renderRUAccessCard(w io.Writer, famLabel string, r *model.RUAccessReport, pal palette, en bool) {
+	hdr := fmt.Sprintf("Доступность из РФ · Cheburcheck и SSH :%d (%s)", r.SSHPort, famLabel)
+	if en {
+		hdr = fmt.Sprintf("RF Reachability · Cheburcheck & SSH :%d (%s)", r.SSHPort, famLabel)
+	}
+	_, _ = fmt.Fprintln(w, boxTop(hdr, pal))
+
+	const kw = 17
+	srcLabel := r.SSHPortSource
+	switch r.SSHPortSource {
+	case "ssh_env":
+		if en {
+			srcLabel = "active SSH session"
+		} else {
+			srcLabel = "текущая сессия SSH"
+		}
+	case "cli":
+		srcLabel = "--ssh-port"
+	case "default":
+		if !en {
+			srcLabel = "по умолчанию"
+		}
+	}
+	portTxt := fmt.Sprintf("%d/tcp (%s)", r.SSHPort, srcLabel)
+	if r.SSHBanner != "" {
+		portTxt += " · " + r.SSHBanner
+	}
+
+	cheburTxt := "недоступен (таймаут API)"
+	cheburCol := pal.dim
+	if en {
+		cheburTxt = "unreachable (API timeout)"
+	}
+	if r.Cheburcheck.Reachable {
+		switch {
+		case r.Cheburcheck.Whitelisted:
+			cheburCol = pal.green
+			if en {
+				cheburTxt = "whitelisted exception"
+			} else {
+				cheburTxt = "в белом списке (исключение)"
+			}
+		case r.Cheburcheck.Blocked:
+			cheburCol = pal.red
+			var reasons []string
+			if len(r.Cheburcheck.BlockedSubnets) > 0 {
+				reasons = append(reasons, strings.Join(r.Cheburcheck.BlockedSubnets, ", "))
+			}
+			if len(r.Cheburcheck.CDNRestricted) > 0 {
+				reasons = append(reasons, strings.Join(r.Cheburcheck.CDNRestricted, ", "))
+			}
+			if en {
+				cheburTxt = "LISTED"
+			} else {
+				cheburTxt = "В СПИСКАХ ОГРАНИЧЕНИЙ"
+			}
+			if len(reasons) > 0 {
+				cheburTxt += ": " + strings.Join(reasons, " · ")
+			}
+		default:
+			cheburCol = pal.green
+			if en {
+				cheburTxt = "clean (not in RKN or blocked CDN lists)"
+			} else {
+				cheburTxt = "чисто (нет в списках РКН и заблокированных CDN)"
+			}
+		}
+		if r.Cheburcheck.Complaints30d > 0 {
+			if en {
+				cheburTxt += fmt.Sprintf(" · complaints: %d", r.Cheburcheck.Complaints30d)
+			} else {
+				cheburTxt += fmt.Sprintf(" · жалоб: %d", r.Cheburcheck.Complaints30d)
+			}
+		}
+	}
+
+	verdictCol := pal.green
+	switch r.Verdict {
+	case "blocked_ru":
+		verdictCol = pal.red
+	case "partial", "registry_warn", "closed_firewall", "port_closed":
+		verdictCol = pal.yellow
+	case "unknown":
+		verdictCol = pal.dim
+	}
+
+	if en {
+		printLines(w, boxKV("SSH Target", portTxt, nil, kw, pal))
+		printLines(w, boxKV("Cheburcheck.ru", cheburTxt, cheburCol, kw, pal))
+		if len(r.Cheburcheck.ScannerVerdicts) > 0 {
+			printLines(w, boxKV("Chebur Scanners", strings.Join(r.Cheburcheck.ScannerVerdicts, " · "), pal.cyan, kw, pal))
+		}
+		if r.SubnetStatus != "" {
+			printLines(w, boxKV("Subnet /24", r.SubnetStatus, pal.dim, kw, pal))
+		}
+		printLines(w, boxKV("RF Verdict", r.Summary, verdictCol, kw, pal))
+	} else {
+		printLines(w, boxKV("Порт SSH", portTxt, nil, kw, pal))
+		printLines(w, boxKV("Cheburcheck.ru", cheburTxt, cheburCol, kw, pal))
+		if len(r.Cheburcheck.ScannerVerdicts) > 0 {
+			printLines(w, boxKV("Сканеры Chebur", strings.Join(r.Cheburcheck.ScannerVerdicts, " · "), pal.cyan, kw, pal))
+		}
+		if r.SubnetStatus != "" {
+			printLines(w, boxKV("Подсеть /24", r.SubnetStatus, pal.dim, kw, pal))
+		}
+		printLines(w, boxKV("Вердикт из РФ", r.Summary, verdictCol, kw, pal))
+	}
+
+	if len(r.Probes) > 0 {
+		sub := fmt.Sprintf("Входящий TCP :%d из сетей РФ и контроля ЕС", r.SSHPort)
+		if en {
+			sub = fmt.Sprintf("Inbound TCP :%d from RF Networks & EU Control", r.SSHPort)
+		}
+		_, _ = fmt.Fprintln(w, boxSub(sub, pal))
+
+		// Columns (exact 72 inner runes):
+		// Location(15) + " " + Role(4) + " " + Network(22) + " " + ASN(8) + " " + State(9) + " " + RTT(9) = 72
+		th := cellLeft("Location", 15) + " " +
+			cellLeft("Role", 4) + " " +
+			cellLeft("Network / ISP", 22) + " " +
+			cellRight("ASN", 8) + " " +
+			cellLeft("State", 9) + " " +
+			cellRight("RTT", 9)
+		_, _ = fmt.Fprintln(w, boxRow(pal.dim(th), pal))
+
+		for _, p := range r.Probes {
+			roleShort := "ISP"
+			switch p.Role {
+			case "eu_ctrl":
+				roleShort = "ctrl"
+			case "ru_dc":
+				roleShort = "DC"
+			}
+			asnTxt := "-"
+			if p.ASN > 0 {
+				asnTxt = fmt.Sprintf("AS%d", p.ASN)
+			}
+			stCol := pal.red
+			switch p.State {
+			case "open":
+				stCol = pal.green
+			case "rst":
+				stCol = pal.yellow
+			}
+			rttTxt := "-"
+			if p.RTTMs > 0 {
+				rttTxt = truncVis(fmt.Sprintf("%.1fms", p.RTTMs), 9)
+			}
+			row := cellLeft(emptyDash(p.City), 15) + " " +
+				cellLeft(roleShort, 4) + " " +
+				cellLeft(emptyDash(p.Network), 22) + " " +
+				cellRight(asnTxt, 8) + " " +
+				padRight(stCol(truncVis(p.State, 9)), 9) + " " +
+				cellRight(rttTxt, 9)
+			_, _ = fmt.Fprintln(w, boxRow(row, pal))
+		}
+	}
+	_, _ = fmt.Fprintln(w, boxBottom(pal))
 }
 
 func renderGoogleGeoSub(w io.Writer, g *model.GoogleGeoReport, lang i18n.Lang, pal palette, en bool) {

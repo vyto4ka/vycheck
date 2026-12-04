@@ -19,22 +19,24 @@ import (
 )
 
 type cliOptions struct {
-	mode       model.Mode
-	modeSet    bool
-	lang       i18n.Lang
-	onlyV4     bool
-	onlyV6     bool
-	iface      string
-	expectCC   string
-	maskIP     bool
-	jsonOut    bool
-	detail     bool
-	quiet      bool
-	timeoutSec int
-	selfUnlink bool
-	stageDir   string
-	showVer    bool
-	showHelp   bool
+	mode        model.Mode
+	modeSet     bool
+	lang        i18n.Lang
+	onlyV4      bool
+	onlyV6      bool
+	iface       string
+	expectCC    string
+	maskIP      bool
+	sshPort     int
+	cheburToken string
+	jsonOut     bool
+	detail      bool
+	quiet       bool
+	timeoutSec  int
+	selfUnlink  bool
+	stageDir    string
+	showVer     bool
+	showHelp    bool
 }
 
 func main() {
@@ -82,16 +84,23 @@ func main() {
 		prog = os.Stderr
 	}
 
+	cheburToken := opts.cheburToken
+	if cheburToken == "" {
+		cheburToken = os.Getenv("CHEBURCHECK_TOKEN")
+	}
+
 	rep, err := runner.Run(ctx, runner.Config{
-		Mode:       mode,
-		Lang:       opts.lang,
-		IPv4:       testV4,
-		IPv6:       testV6,
-		Interface:  opts.iface,
-		ExpectCC:   opts.expectCC,
-		MaskIP:     opts.maskIP,
-		Timeout:    time.Duration(opts.timeoutSec) * time.Second,
-		ProgressTo: prog,
+		Mode:             mode,
+		Lang:             opts.lang,
+		IPv4:             testV4,
+		IPv6:             testV6,
+		Interface:        opts.iface,
+		ExpectCC:         opts.expectCC,
+		MaskIP:           opts.maskIP,
+		SSHPort:          opts.sshPort,
+		CheburcheckToken: cheburToken,
+		Timeout:          time.Duration(opts.timeoutSec) * time.Second,
+		ProgressTo:       prog,
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "vycheck: %v\n", err)
@@ -138,6 +147,14 @@ func parseArgs(args []string) (cliOptions, error) {
 		return args[*i], nil
 	}
 
+	parsePort := func(v string) (int, error) {
+		var p int
+		if _, err := fmt.Sscanf(v, "%d", &p); err != nil || p <= 0 || p > 65535 {
+			return 0, errors.New("ssh-port must be between 1 and 65535")
+		}
+		return p, nil
+	}
+
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if k, v, hasEq := strings.Cut(arg, "="); hasEq && strings.HasPrefix(k, "-") {
@@ -162,6 +179,16 @@ func parseArgs(args []string) (cliOptions, error) {
 				continue
 			case "--expect-country":
 				opts.expectCC = v
+				continue
+			case "--ssh-port":
+				p, err := parsePort(v)
+				if err != nil {
+					return opts, err
+				}
+				opts.sshPort = p
+				continue
+			case "--chebur-token":
+				opts.cheburToken = v
 				continue
 			case "-t", "--timeout":
 				var n int
@@ -218,6 +245,22 @@ func parseArgs(args []string) (cliOptions, error) {
 				return opts, err
 			}
 			opts.expectCC = v
+		case "--ssh-port":
+			v, err := nextVal(&i, arg)
+			if err != nil {
+				return opts, err
+			}
+			p, err := parsePort(v)
+			if err != nil {
+				return opts, err
+			}
+			opts.sshPort = p
+		case "--chebur-token":
+			v, err := nextVal(&i, arg)
+			if err != nil {
+				return opts, err
+			}
+			opts.cheburToken = v
 		case "--mask":
 			opts.maskIP = true
 		case "-j", "--json":
@@ -268,6 +311,8 @@ Options:
   -6, --ipv6                Test IPv6 only
   -i, --interface IF|IP     Bind sockets to network interface or local source IP
       --expect-country CC   Highlight mismatch against declared ISO-2 country (e.g. DE)
+      --ssh-port PORT       Override SSH TCP port for inbound RF reachability check
+      --chebur-token TOKEN  Optional Cheburcheck.ru scanner token (or $CHEBURCHECK_TOKEN)
       --mask                Mask public IP octets for screenshots
   -d, --detail              Show per-hop MTR trace table
   -j, --json                Output structured JSON report
@@ -289,6 +334,8 @@ Options:
   -6, --ipv6                Проверять только IPv6
   -i, --interface IF|IP     Привязать трафик к сетевому интерфейсу или локальному IP
       --expect-country CC   Сверить реальный регион с заявленным хостером (например, DE)
+      --ssh-port PORT       Задать TCP-порт SSH для проверки доступности из РФ
+      --chebur-token TOKEN  Токен сканеров Cheburcheck.ru (или $CHEBURCHECK_TOKEN)
       --mask                Скрыть последние октеты IP для скриншотов
   -d, --detail              Показать полную таблицу хопов MTR
   -j, --json                Вывести отчёт в формате JSON

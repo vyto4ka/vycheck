@@ -47,14 +47,14 @@ func SelectModeInteractive(lang i18n.Lang, out io.Writer) model.Mode {
 
 	if lang == i18n.EN {
 		_, _ = fmt.Fprintln(out, boxTop("vycheck · Server Diagnostic", pal))
-		_, _ = fmt.Fprintln(out, boxRow(pal.boldCy("[1] min ")+"  Google DB, GeoIP, services, DNS v4/v6, ASN (~6s) "+pal.dim("[default]"), pal))
+		_, _ = fmt.Fprintln(out, boxRow(pal.boldCy("[1] min ")+"  Google DB, GeoIP, RF SSH, services, DNS v4/v6 (~7s) "+pal.dim("[default]"), pal))
 		_, _ = fmt.Fprintln(out, boxRow(pal.boldCy("[2] med ")+"  Full net: risk/DNSBL, BBR, EU+RU MTR & speedtest (~45s)", pal))
 		_, _ = fmt.Fprintln(out, boxRow(pal.boldCy("[3] full")+"  All above + CPU (% core, steal%), AEAD, RAM & disk (~85s)", pal))
 		_, _ = fmt.Fprintln(out, boxBottom(pal))
 		_, _ = fmt.Fprint(out, "Select mode [1-3, Enter=1]: ")
 	} else {
 		_, _ = fmt.Fprintln(out, boxTop("vycheck · диагностика сервера", pal))
-		_, _ = fmt.Fprintln(out, boxRow(pal.boldCy("[1] min ")+"  БД Google, GeoIP, сервисы, DNS v4/v6, срез ASN (~6с) "+pal.dim("[Enter]"), pal))
+		_, _ = fmt.Fprintln(out, boxRow(pal.boldCy("[1] min ")+"  БД Google, GeoIP, SSH из РФ, сервисы, DNS, ASN (~7с) "+pal.dim("[Enter]"), pal))
 		_, _ = fmt.Fprintln(out, boxRow(pal.boldCy("[2] med ")+"  Вся сеть: риск/DNSBL, BBR, трассы и скорость ЕС+РФ (~45с)", pal))
 		_, _ = fmt.Fprintln(out, boxRow(pal.boldCy("[3] full")+"  Всё выше + CPU (% ядра, steal%), AEAD, RAM и диск (~85с)", pal))
 		_, _ = fmt.Fprintln(out, boxBottom(pal))
