@@ -83,7 +83,7 @@ func TestCheckGoogleGeoAndDrift(t *testing.T) {
 	if !rep.DriftDetected || rep.DriftFrom != "DE" || rep.DriftTo != "RU" {
 		t.Fatalf("expected DE->RU drift to be flagged, got %+v", rep)
 	}
-	if !strings.Contains(rep.DriftNote, "прогрет") {
+	if !strings.Contains(rep.DriftNote, "отнесён к РФ") {
 		t.Fatalf("expected Russian drift explanation, got %q", rep.DriftNote)
 	}
 }

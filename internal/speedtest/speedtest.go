@@ -129,7 +129,7 @@ func Run(ctx context.Context, stack *netx.Stack, opts Options) *model.SpeedRepor
 
 	var results []model.SpeedNodeResult
 
-	// 1. HTTPS:443 Edge baseline (represents VLESS-Reality / XHTTPS port 443 transport)
+	// 1. HTTPS:443 Edge baseline (standard TLS port 443 throughput)
 	httpEps := DefaultCloudflareSpeed()
 	if opts.HTTPS != nil {
 		httpEps = *opts.HTTPS
@@ -160,7 +160,7 @@ func Run(ctx context.Context, stack *netx.Stack, opts Options) *model.SpeedRepor
 	}
 	results = append(results, cdnNode)
 
-	// 2. EU and RU iperf3 hubs (sequential!)
+	// 2. EU and RU iperf3 hubs (sequential)
 	for _, hub := range hubs {
 		if ctx.Err() != nil {
 			break
@@ -205,7 +205,7 @@ func runHub(ctx context.Context, stack *netx.Stack, opts Options, hub Hub) model
 				port = cand.PortMin + rand.IntN(cand.PortMax-cand.PortMin+1)
 			}
 
-			// Download (-R: server -> VPN node; or node -> user depending on direction; we measure both!)
+			// Download (-R: remote server -> this host)
 			dlCtx, dlCancel := context.WithTimeout(ctx, opts.Duration+5*time.Second)
 			dl, dlErr := RunIPerf3(dlCtx, stack, IPerf3Config{
 				Host:     cand.Host,
@@ -231,7 +231,7 @@ func runHub(ctx context.Context, stack *netx.Stack, opts Options, hub Hub) model
 			case <-ctx.Done():
 			}
 
-			// Upload (VPN node -> target server: critical direction for VPN traffic sent to users!)
+			// Upload (this host -> remote server)
 			portUp := cand.PortMin
 			if cand.PortMax > cand.PortMin {
 				portUp = cand.PortMin + rand.IntN(cand.PortMax-cand.PortMin+1)

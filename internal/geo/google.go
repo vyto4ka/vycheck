@@ -269,7 +269,7 @@ func EvaluateGoogleDrift(g *model.GoogleGeoReport, consensusCC, expectedCC strin
 		return
 	}
 	if g.DriftTo == "RU" {
-		g.DriftNote = fmt.Sprintf("Google DB Drift (%s -> RU): IP «прогрет» и перенесён в РФ внутри базы Google (YouTube без рекламы, но Gemini, NotebookLM и зарубежный Google Play заблокированы как для РФ).", g.DriftFrom)
+		g.DriftNote = fmt.Sprintf("Google DB Drift (%s -> RU): адрес отнесён к РФ внутри базы Google (YouTube без рекламы, но Gemini, NotebookLM и зарубежный Google Play недоступны по региону РФ).", g.DriftFrom)
 	} else {
 		g.DriftNote = fmt.Sprintf("Google DB Drift (%s -> %s): внутренняя БД Google расходится с остальными GeoIP базами (%s).", g.DriftFrom, g.DriftTo, g.DriftFrom)
 	}

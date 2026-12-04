@@ -59,7 +59,7 @@ func Catalog() []Target {
 		{ID: "tg_dc4", Name: "Telegram DC4 (Amsterdam)", Group: "telegram", Host: "149.154.167.91", ASN: 62041, Port: 443},
 		{ID: "tg_dc5", Name: "Telegram DC5 (Singapore)", Group: "telegram", Host: "91.108.56.130", ASN: 62014, Port: 443},
 
-		// Russian Backbone & Major Eyeball Networks (reverse path to VPN users in RU)
+		// Russian Backbone & Major Regional Networks
 		{ID: "ru_yandex", Name: "Yandex (RU)", Group: "ru", Host: "77.88.8.8", ASN: 13238, Port: 443, Anycast: true, MinSet: true},
 		{ID: "ru_vk_selectel", Name: "VK / Selectel (RU)", Group: "ru", Host: "vk.com", ASN: 47764, Port: 443, MinSet: true},
 		{ID: "ru_rostelecom", Name: "Rostelecom (RU)", Group: "ru", Host: "rt.ru", ASN: 12389, Port: 443},

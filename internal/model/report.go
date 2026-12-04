@@ -256,7 +256,7 @@ type MTRSummaryReport struct {
 	Targets         []MTRTargetReport `json:"targets"`
 }
 
-// KernelAudit captures read-only OS network stack parameters relevant to VPN nodes.
+// KernelAudit captures read-only OS network stack parameters.
 type KernelAudit struct {
 	CongestionControl string   `json:"congestion_control"`
 	AvailableCC       []string `json:"available_congestion_controls,omitempty"`
@@ -334,7 +334,7 @@ type DiskBlockResult struct {
 	AvgLatMs  float64 `json:"avg_lat_ms"`
 }
 
-// HWBench holds full-mode CPU, VPN crypto, RAM, and zero-trace disk benchmark metrics.
+// HWBench holds full-mode CPU, AEAD crypto, RAM, and zero-trace disk benchmark metrics.
 type HWBench struct {
 	CPUSingleEventsSec  float64           `json:"cpu_single_events_sec"`
 	CPUMultiEventsSec   float64           `json:"cpu_multi_events_sec"`

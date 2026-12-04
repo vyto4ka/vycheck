@@ -138,7 +138,7 @@ func checkTunnelDefaultRoute(_ context.Context, _ *netx.Stack, lang i18n.Lang) *
 	}
 }
 
-// IsTunnelInterface reports whether an interface name or flags indicate a tunnel/VPN device.
+// IsTunnelInterface reports whether an interface name or flags indicate a point-to-point tunnel device.
 func IsTunnelInterface(name string, flags net.Flags) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	if flags&net.FlagPointToPoint != 0 {
@@ -160,15 +160,15 @@ func checkResolverFakeIP(_ context.Context, _ *netx.Stack, lang i18n.Lang) *mode
 				return &model.Finding{
 					ID:       "resolver_fake_ip",
 					Severity: model.SeverityAlert,
-					Title:    "System DNS uses Fake-IP range (198.18.0.0/15)",
-					Detail:   fmt.Sprintf("Nameserver %s synthesizes local proxy addresses (sing-box / Clash).", ip),
+					Title:    "System DNS uses RFC 2544 synthetic range (198.18.0.0/15)",
+					Detail:   fmt.Sprintf("Nameserver %s returns local synthetic DNS answers.", ip),
 				}
 			}
 			return &model.Finding{
 				ID:       "resolver_fake_ip",
 				Severity: model.SeverityAlert,
-				Title:    "Системный DNS использует Fake-IP (198.18.0.0/15)",
-				Detail:   fmt.Sprintf("Резолвер %s синтезирует прокси-адреса (sing-box / Clash).", ip),
+				Title:    "Системный DNS использует тестовый диапазон 198.18.0.0/15",
+				Detail:   fmt.Sprintf("Резолвер %s возвращает локальные синтетические адреса.", ip),
 			}
 		}
 	}
@@ -189,14 +189,14 @@ func checkDNSInterception(ctx context.Context, stack *netx.Stack, lang i18n.Lang
 						ID:       "dns_intercepted",
 						Severity: model.SeverityWarn,
 						Title:    "Outbound UDP port 53 is transparently intercepted",
-						Detail:   "Query sent to OpenDNS (208.67.222.222:53) was answered by a third-party resolver; use DoH/DoT on this node.",
+						Detail:   "Query sent to OpenDNS (208.67.222.222:53) was answered by a third-party resolver; prefer DoH/DoT.",
 					}
 				}
 				return &model.Finding{
 					ID:       "dns_intercepted",
 					Severity: model.SeverityWarn,
 					Title:    "Исходящий UDP порт 53 прозрачно перехватывается",
-					Detail:   "Запрос к OpenDNS (208.67.222.222:53) перехвачен сторонним резолвером провайдера. Для VPN-ноды рекомендуется DoH/DoT.",
+					Detail:   "Запрос к OpenDNS (208.67.222.222:53) перехвачен сторонним резолвером провайдера. Рекомендуется использовать DoH/DoT.",
 				}
 			}
 		}

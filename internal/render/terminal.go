@@ -136,7 +136,7 @@ func renderKernelAudit(w io.Writer, k *model.KernelAudit, pal palette, en bool) 
 		bbrStatus = pal.yellow(k.CongestionControl + " + " + k.DefaultQdisc)
 	}
 
-	udpBuf := pal.yellow(fmt.Sprintf("rmem=%d KiB / wmem=%d KiB (low for QUIC/Hysteria2)", k.RmemMax/1024, k.WmemMax/1024))
+	udpBuf := pal.yellow(fmt.Sprintf("rmem=%d KiB / wmem=%d KiB (low for high-speed UDP/QUIC)", k.RmemMax/1024, k.WmemMax/1024))
 	if k.UDPBufOptimal {
 		udpBuf = pal.green(fmt.Sprintf("OK (rmem=%d KiB / wmem=%d KiB)", k.RmemMax/1024, k.WmemMax/1024))
 	} else if k.RmemMax == 0 {
@@ -153,9 +153,9 @@ func renderKernelAudit(w io.Writer, k *model.KernelAudit, pal palette, en bool) 
 		}
 	case "open":
 		if en {
-			p25 = pal.yellow("open (block 25/tcp in firewall for VPN exits)")
+			p25 = pal.yellow("open (consider restricting outbound 25/tcp)")
 		} else {
-			p25 = pal.yellow("открыт (рекомендуется закрыть 25/tcp в файрволе на VPN-ноде)")
+			p25 = pal.yellow("открыт (рекомендуется контролировать исходящий 25/tcp)")
 		}
 	}
 
@@ -641,9 +641,9 @@ func renderSysInfo(w io.Writer, s *model.SysInfo, pal palette, en bool) {
 
 func renderHWBench(w io.Writer, b *model.HWBench, pal palette, en bool) {
 	_, _ = fmt.Fprintln(w)
-	hdr := "Бенчмарк железа: % выделенного CPU, шифрование VPN, память и диск"
+	hdr := "Бенчмарк железа: % выделенного CPU, шифрование AEAD, память и диск"
 	if en {
-		hdr = "Hardware Benchmark: Allocated CPU %, VPN Crypto, RAM & Disk I/O"
+		hdr = "Hardware Benchmark: Allocated CPU %, AEAD Crypto, RAM & Disk I/O"
 	}
 	_, _ = fmt.Fprintln(w, pal.boldCy("== "+hdr+" =="))
 
@@ -661,14 +661,14 @@ func renderHWBench(w io.Writer, b *model.HWBench, pal palette, en bool) {
 			"CPU Compute:", b.CPUSingleEventsSec, b.CPUMultiEventsSec, b.CPUScalingRatio, b.CPUStealPct)
 		_, _ = fmt.Fprintf(w, "  %-22s %s  [ref: %s]\n", "Allocated Core Share:", allocText, b.ReferenceBaseline)
 		_, _ = fmt.Fprintf(w, "  %-22s AES-128-GCM: %.2f Gbps (1c) / %.2f Gbps (all)  |  ChaCha20: %.2f / %.2f Gbps\n",
-			"VPN Crypto Capacity:", b.AES128GCMSingleGbps, b.AES128GCMMultiGbps, b.ChaCha20SingleGbps, b.ChaCha20MultiGbps)
+			"AEAD Crypto (TLS):", b.AES128GCMSingleGbps, b.AES128GCMMultiGbps, b.ChaCha20SingleGbps, b.ChaCha20MultiGbps)
 		_, _ = fmt.Fprintf(w, "  %-22s Read %.0f MB/s  |  Write %.0f MB/s\n", "RAM Throughput:", b.RAMReadMBps, b.RAMWriteMBps)
 	} else {
 		_, _ = fmt.Fprintf(w, "  %-22s 1 поток: %.0f ev/s  |  Все ядра: %.0f ev/s (x%.2f)  |  Steal: %.1f%%\n",
 			"Тест CPU (prime):", b.CPUSingleEventsSec, b.CPUMultiEventsSec, b.CPUScalingRatio, b.CPUStealPct)
 		_, _ = fmt.Fprintf(w, "  %-22s %s  [эталон: %s]\n", "Выделенный % ядра:", allocText, b.ReferenceBaseline)
 		_, _ = fmt.Fprintf(w, "  %-22s AES-128-GCM: %.2f Гбит/с (1c) / %.2f Гбит/с (все)  |  ChaCha20: %.2f / %.2f Гбит/с\n",
-			"Шифрование VPN:", b.AES128GCMSingleGbps, b.AES128GCMMultiGbps, b.ChaCha20SingleGbps, b.ChaCha20MultiGbps)
+			"Шифрование AEAD:", b.AES128GCMSingleGbps, b.AES128GCMMultiGbps, b.ChaCha20SingleGbps, b.ChaCha20MultiGbps)
 		_, _ = fmt.Fprintf(w, "  %-22s Чтение %.0f МБ/с  |  Запись %.0f МБ/с\n", "Скорость ОЗУ:", b.RAMReadMBps, b.RAMWriteMBps)
 	}
 

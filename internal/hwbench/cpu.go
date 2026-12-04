@@ -35,7 +35,7 @@ type Options struct {
 	OnStep      func(label string)
 }
 
-// Run executes CPU compute + steal% + allocated core %, VPN crypto (AES-GCM & ChaCha20), RAM, and zero-trace disk I/O.
+// Run executes CPU compute + steal% + allocated core %, AEAD crypto (AES-GCM & ChaCha20), RAM, and zero-trace disk I/O.
 func Run(ctx context.Context, opts Options) *model.HWBench {
 	if opts.CPUDur <= 0 {
 		opts.CPUDur = 3 * time.Second
@@ -86,9 +86,9 @@ func Run(ctx context.Context, opts Options) *model.HWBench {
 		opts.Lang,
 	)
 
-	// 3. VPN Crypto throughput (AES-128-GCM and ChaCha20-Poly1305 on 16 KiB packets)
+	// 3. AEAD Crypto throughput (AES-128-GCM and ChaCha20-Poly1305 on 16 KiB buffers)
 	if opts.OnStep != nil {
-		opts.OnStep("VPN Crypto (AES-GCM / ChaCha20)")
+		opts.OnStep("AEAD Crypto (AES-GCM / ChaCha20)")
 	}
 	res.AES128GCMSingleGbps = round2(runAEADBench(ctx, newAES128GCM, 1, opts.CryptoDur))
 	res.AES128GCMMultiGbps = round2(runAEADBench(ctx, newAES128GCM, cores, opts.CryptoDur))
