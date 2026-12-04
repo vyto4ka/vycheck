@@ -66,7 +66,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/vyto4ka/vycheck/main/scripts
       --expect-country CC   Сверить регион с заявленным хостером (например, DE)
       --ssh-port PORT       Задать TCP-порт SSH для проверки доступности из РФ
       --chebur-token TOKEN  Токен сканеров Cheburcheck.ru (или $CHEBURCHECK_TOKEN)
-      --mask                Скрыть последние октеты IP для публикации скриншотов
+      --show-ip             Показать полный IP без маскировки последнего октета (*)
   -d, --detail              Показать пошаговую таблицу хопов MTR
   -j, --json                Вывести отчёт в формате JSON
   -t, --timeout SEC         Таймаут сетевого запроса в секундах (по умолчанию: 7)

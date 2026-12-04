@@ -47,8 +47,8 @@ func buildFullSampleReport() *model.Report {
 			Online: true,
 			Identity: model.IdentityInfo{
 				IP:        "203.0.113.77",
-				MaskedIP:  "203.0.*.*",
-				PTR:       "node-de-01.example.net",
+				MaskedIP:  "203.0.113.*",
+				PTR:       "static.77.113.0.203.clients.example.net",
 				ASN:       209693,
 				ASName:    "OC-NETWORK - ~",
 				ASCountry: "EE",
@@ -241,11 +241,14 @@ func TestWriteTerminalMaskAndGoogleDrift(t *testing.T) {
 	})
 	out := buf.String()
 
-	if strings.Contains(out, "203.0.113.77") {
-		t.Fatalf("unmasked IP leaked despite MaskIP=true:\n%s", out)
+	if strings.Contains(out, "203.0.113.77") || strings.Contains(out, "static.77.113.0.203") {
+		t.Fatalf("unmasked IP or PTR leaked despite MaskIP=true:\n%s", out)
 	}
-	if !strings.Contains(out, "203.0.*.*") {
-		t.Fatalf("expected masked IP 203.0.*.* in output:\n%s", out)
+	if !strings.Contains(out, "203.0.113.*") {
+		t.Fatalf("expected masked IP 203.0.113.* in output:\n%s", out)
+	}
+	if !strings.Contains(out, "static.*.113.0.203.clients.example.net") {
+		t.Fatalf("expected masked PTR in output:\n%s", out)
 	}
 	if !strings.Contains(out, "Google DB Drift (DE -> RU)") {
 		t.Fatalf("expected Google DB Drift notice in output:\n%s", out)

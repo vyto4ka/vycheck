@@ -11,11 +11,17 @@ import (
 )
 
 func TestMaskIPAndCymru(t *testing.T) {
-	if got := MaskIP("203.0.113.45"); got != "203.0.*.*" {
-		t.Fatalf("MaskIP v4 = %q", got)
+	if got := MaskIP("203.0.113.45"); got != "203.0.113.*" {
+		t.Fatalf("MaskIP v4 = %q, want 203.0.113.*", got)
 	}
-	if got := MaskIP("2a01:4f8:c010:1234::1"); got != "2a01:4f8:c010::*" {
-		t.Fatalf("MaskIP v6 = %q", got)
+	if got := MaskIP("2a01:4f8:c010:1234::1"); got != "2a01:4f8:c010:1234::*" {
+		t.Fatalf("MaskIP v6 = %q, want 2a01:4f8:c010:1234::*", got)
+	}
+	if got := MaskPTR("static.45.113.0.203.clients.your-server.de", "203.0.113.45"); got != "static.*.113.0.203.clients.your-server.de" {
+		t.Fatalf("MaskPTR reversed dotted = %q", got)
+	}
+	if got := MaskPTR("vds-203-0-113-45.example.net", "203.0.113.45"); got != "vds-203-0-113-*.example.net" {
+		t.Fatalf("MaskPTR forward dashed = %q", got)
 	}
 	if q := CymruOriginQuery(netip.MustParseAddr("8.8.8.8")); q != "8.8.8.8.origin.asn.cymru.com" {
 		t.Fatalf("unexpected v4 cymru: %s", q)

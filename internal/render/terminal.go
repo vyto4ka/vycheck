@@ -238,10 +238,14 @@ func renderStack(w io.Writer, st *model.StackReport, expectedCC string, opts Opt
 	}
 
 	dispIP := st.Identity.IP
-	if opts.MaskIP && st.Identity.MaskedIP != "" {
-		dispIP = st.Identity.MaskedIP
-	} else if opts.MaskIP {
-		dispIP = netx.MaskIP(dispIP)
+	dispPTR := st.Identity.PTR
+	if opts.MaskIP {
+		if st.Identity.MaskedIP != "" {
+			dispIP = st.Identity.MaskedIP
+		} else {
+			dispIP = netx.MaskIP(dispIP)
+		}
+		dispPTR = netx.MaskPTR(dispPTR, st.Identity.IP)
 	}
 
 	// Card A: Exit IP + Google Internal Geo DB + GeoIP Consensus + Cleanliness
@@ -262,7 +266,7 @@ func renderStack(w io.Writer, st *model.StackReport, expectedCC string, opts Opt
 	if st.Identity.NATDetected {
 		natNote = "NAT (" + st.Identity.LocalIP + ")"
 	}
-	ptrAndNat := emptyDash(st.Identity.PTR) + " · " + natNote
+	ptrAndNat := emptyDash(dispPTR) + " · " + natNote
 
 	if en {
 		printLines(w, boxKV("BGP / ASN", asnText, pal.bold, kw, pal))

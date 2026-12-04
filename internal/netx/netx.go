@@ -359,19 +359,46 @@ func (s *Stack) Do(ctx context.Context, f Family, req Request) (*Response, error
 	}, nil
 }
 
-// MaskIP masks the lower half of an IPv4 or IPv6 address for safe screenshot sharing.
+// MaskIP masks the last octet of an IPv4 address (a.b.c.*) or the interface ID of IPv6 (/64::*) for screenshots.
 func MaskIP(raw string) string {
 	ip, err := netip.ParseAddr(strings.TrimSpace(raw))
 	if err != nil {
 		return raw
 	}
+	ip = ip.Unmap()
 	if ip.Is4() {
 		b := ip.As4()
-		return fmt.Sprintf("%d.%d.*.*", b[0], b[1])
+		return fmt.Sprintf("%d.%d.%d.*", b[0], b[1], b[2])
 	}
-	parts := strings.Split(ip.StringExpanded(), ":")
-	if len(parts) >= 3 {
-		return fmt.Sprintf("%s:%s:%s::*", strings.TrimLeft(parts[0], "0"), strings.TrimLeft(parts[1], "0"), strings.TrimLeft(parts[2], "0"))
-	}
-	return raw
+	p64 := netip.PrefixFrom(ip, 64).Masked().Addr().String()
+	return strings.TrimSuffix(p64, "::") + "::*"
 }
+
+// MaskPTR masks the host octet inside reverse-DNS PTR records that embed the server's IPv4 address
+// in forward or reversed dotted/dashed notation (e.g. static.45.113.0.203.clients.your-server.de).
+func MaskPTR(ptr, rawIP string) string {
+	if ptr == "" || rawIP == "" {
+		return ptr
+	}
+	ip, err := netip.ParseAddr(strings.TrimSpace(rawIP))
+	if err != nil {
+		return ptr
+	}
+	ip = ip.Unmap()
+	if !ip.Is4() {
+		return strings.ReplaceAll(ptr, ip.String(), MaskIP(rawIP))
+	}
+	b := ip.As4()
+	replacements := [][2]string{
+		{fmt.Sprintf("%d.%d.%d.%d", b[0], b[1], b[2], b[3]), fmt.Sprintf("%d.%d.%d.*", b[0], b[1], b[2])},
+		{fmt.Sprintf("%d-%d-%d-%d", b[0], b[1], b[2], b[3]), fmt.Sprintf("%d-%d-%d-*", b[0], b[1], b[2])},
+		{fmt.Sprintf("%d.%d.%d.%d", b[3], b[2], b[1], b[0]), fmt.Sprintf("*.%d.%d.%d", b[2], b[1], b[0])},
+		{fmt.Sprintf("%d-%d-%d-%d", b[3], b[2], b[1], b[0]), fmt.Sprintf("*-%d-%d-%d", b[2], b[1], b[0])},
+	}
+	out := ptr
+	for _, r := range replacements {
+		out = strings.ReplaceAll(out, r[0], r[1])
+	}
+	return out
+}
+

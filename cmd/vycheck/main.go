@@ -136,6 +136,7 @@ func unlinkSelf(stageDir string) {
 func parseArgs(args []string) (cliOptions, error) {
 	opts := cliOptions{
 		lang:       i18n.RU,
+		maskIP:     true,
 		timeoutSec: 7,
 	}
 
@@ -263,6 +264,8 @@ func parseArgs(args []string) (cliOptions, error) {
 			opts.cheburToken = v
 		case "--mask":
 			opts.maskIP = true
+		case "--show-ip", "--no-mask":
+			opts.maskIP = false
 		case "-j", "--json":
 			opts.jsonOut = true
 		case "-d", "--detail":
@@ -313,7 +316,7 @@ Options:
       --expect-country CC   Highlight mismatch against declared ISO-2 country (e.g. DE)
       --ssh-port PORT       Override SSH TCP port for inbound RF reachability check
       --chebur-token TOKEN  Optional Cheburcheck.ru scanner token (or $CHEBURCHECK_TOKEN)
-      --mask                Mask public IP octets for screenshots
+      --show-ip             Show full public IP without masking the last octet (*)
   -d, --detail              Show per-hop MTR trace table
   -j, --json                Output structured JSON report
   -t, --timeout SEC         Per-request network timeout in seconds (default: 7)
@@ -336,7 +339,7 @@ Options:
       --expect-country CC   Сверить реальный регион с заявленным хостером (например, DE)
       --ssh-port PORT       Задать TCP-порт SSH для проверки доступности из РФ
       --chebur-token TOKEN  Токен сканеров Cheburcheck.ru (или $CHEBURCHECK_TOKEN)
-      --mask                Скрыть последние октеты IP для скриншотов
+      --show-ip             Показать полный IP без маскировки последнего октета (*)
   -d, --detail              Показать полную таблицу хопов MTR
   -j, --json                Вывести отчёт в формате JSON
   -t, --timeout SEC         Таймаут одного сетевого запроса в секундах (по умолчанию: 7)

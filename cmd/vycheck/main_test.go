@@ -22,11 +22,19 @@ import (
 )
 
 func TestParseArgs(t *testing.T) {
-	opts, err := parseArgs([]string{"-m", "med", "-l", "en", "-4", "--expect-country=DE", "--ssh-port", "2222", "--chebur-token=tok123", "--mask", "--json", "-t", "5"})
+	defOpts, err := parseArgs(nil)
+	if err != nil {
+		t.Fatalf("parseArgs(nil) error: %v", err)
+	}
+	if !defOpts.maskIP {
+		t.Fatal("expected maskIP=true by default")
+	}
+
+	opts, err := parseArgs([]string{"-m", "med", "-l", "en", "-4", "--expect-country=DE", "--ssh-port", "2222", "--chebur-token=tok123", "--show-ip", "--json", "-t", "5"})
 	if err != nil {
 		t.Fatalf("parseArgs error: %v", err)
 	}
-	if opts.mode != model.ModeMed || !opts.modeSet || opts.lang != i18n.EN || !opts.onlyV4 || opts.expectCC != "DE" || opts.sshPort != 2222 || opts.cheburToken != "tok123" || !opts.maskIP || !opts.jsonOut || opts.timeoutSec != 5 {
+	if opts.mode != model.ModeMed || !opts.modeSet || opts.lang != i18n.EN || !opts.onlyV4 || opts.expectCC != "DE" || opts.sshPort != 2222 || opts.cheburToken != "tok123" || opts.maskIP || !opts.jsonOut || opts.timeoutSec != 5 {
 		t.Fatalf("unexpected parsed options: %+v", opts)
 	}
 
