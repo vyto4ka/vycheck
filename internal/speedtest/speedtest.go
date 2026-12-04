@@ -101,13 +101,14 @@ func DefaultHubs() []Hub {
 
 // Options configures the speedtest suite.
 type Options struct {
-	Family   netx.Family
-	Lang     i18n.Lang
-	Duration time.Duration
-	Streams  int
-	Hubs     []Hub
-	HTTPS    *HTTPSpeedEndpoints
-	OnStep   func(label string)
+	Family       netx.Family
+	Lang         i18n.Lang
+	Duration     time.Duration
+	Streams      int
+	BBRAlreadyOn bool
+	Hubs         []Hub
+	HTTPS        *HTTPSpeedEndpoints
+	OnStep       func(label string)
 }
 
 // Run executes sequential bandwidth tests (HTTPS:443 edge + EU iperf3 hubs + RU iperf3 hubs)
@@ -173,7 +174,7 @@ func Run(ctx context.Context, stack *netx.Stack, opts Options) *model.SpeedRepor
 
 	return &model.SpeedReport{
 		Nodes:      results,
-		Diagnostic: buildDiagnostic(results, opts.Lang),
+		Diagnostic: buildDiagnostic(results, opts.BBRAlreadyOn, opts.Lang),
 	}
 }
 
@@ -273,7 +274,7 @@ func runHub(ctx context.Context, stack *netx.Stack, opts Options, hub Hub) model
 	return res
 }
 
-func buildDiagnostic(nodes []model.SpeedNodeResult, lang i18n.Lang) string {
+func buildDiagnostic(nodes []model.SpeedNodeResult, bbrAlreadyOn bool, lang i18n.Lang) string {
 	var httpsMbps, bestEUMbps, bestRUMbps float64
 	ruOK := 0
 	highRetrans := false
@@ -296,7 +297,7 @@ func buildDiagnostic(nodes []model.SpeedNodeResult, lang i18n.Lang) string {
 				bestRUMbps = peak
 			}
 		}
-		if n.Retransmits > 500 {
+		if n.Retransmits > 1000 {
 			highRetrans = true
 		}
 	}
@@ -310,16 +311,16 @@ func buildDiagnostic(nodes []model.SpeedNodeResult, lang i18n.Lang) string {
 		}
 	} else if bestEUMbps > 300 && bestRUMbps > 0 && bestRUMbps < bestEUMbps*0.18 {
 		if lang == i18n.EN {
-			notes = append(notes, fmt.Sprintf("Throughput to RU (%.0f Mbps) is >5x lower than EU (%.0f Mbps); check BBR + fq and peering transit.", bestRUMbps, bestEUMbps))
+			notes = append(notes, fmt.Sprintf("Throughput to RU (%.0f Mbps) is >5x lower than EU (%.0f Mbps); check transit path.", bestRUMbps, bestEUMbps))
 		} else {
-			notes = append(notes, fmt.Sprintf("Скорость до РФ (%.0f Мбит/с) более чем в 5 раз ниже европейской (%.0f Мбит/с): проверьте маршрут автономок и включение BBR + fq.", bestRUMbps, bestEUMbps))
+			notes = append(notes, fmt.Sprintf("Скорость до РФ (%.0f Мбит/с) более чем в 5 раз ниже европейской (%.0f Мбит/с): проверьте транзитный маршрут.", bestRUMbps, bestEUMbps))
 		}
 	}
-	if highRetrans {
+	if highRetrans && !bbrAlreadyOn {
 		if lang == i18n.EN {
-			notes = append(notes, "Elevated TCP retransmits detected under load; enabling BBR + fq is strongly recommended.")
+			notes = append(notes, "Elevated TCP retransmits detected under load; enabling BBR + fq is recommended.")
 		} else {
-			notes = append(notes, "Под нагрузкой зафиксированы повышенные TCP-ретрансмиты: настоятельно рекомендуется включить BBR + fq.")
+			notes = append(notes, "Под нагрузкой зафиксированы TCP-ретрансмиты: рекомендуется включить BBR + fq.")
 		}
 	}
 	if len(notes) == 0 {

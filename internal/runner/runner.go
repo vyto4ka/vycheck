@@ -135,11 +135,13 @@ func Run(ctx context.Context, cfg Config) (*model.Report, error) {
 		if !cfg.IPv4 || (rep.IPv4 != nil && !rep.IPv4.Online && rep.IPv6 != nil && rep.IPv6.Online) {
 			fam = netx.V6
 		}
+		bbrOn := rep.KernelNet != nil && rep.KernelNet.BBREnabled && rep.KernelNet.FQEnabled
 		rep.Speedtest = speedtest.Run(ctx, stack, speedtest.Options{
-			Family:   fam,
-			Lang:     cfg.Lang,
-			Duration: 3200 * time.Millisecond,
-			Streams:  4,
+			Family:       fam,
+			Lang:         cfg.Lang,
+			Duration:     3200 * time.Millisecond,
+			Streams:      4,
+			BBRAlreadyOn: bbrOn,
 			OnStep: func(label string) {
 				progress("Замер скорости канала: "+label, "Measuring bandwidth: "+label)
 			},

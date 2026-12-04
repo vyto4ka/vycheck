@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/vyto4ka/vycheck/internal/i18n"
 	"github.com/vyto4ka/vycheck/internal/model"
@@ -46,24 +47,34 @@ func WriteJSON(w io.Writer, rep *model.Report) error {
 	return enc.Encode(rep)
 }
 
-// WriteTerminal renders a clean, structured terminal report in Russian or English.
+// WriteTerminal renders a compact 76-column TUI boxed report in Russian or English.
 func WriteTerminal(w io.Writer, rep *model.Report, opts Options) {
 	pal := palette{on: opts.Color}
 	en := opts.Lang == i18n.EN
 
-	rule := pal.dim(strings.Repeat("-", 78))
-	_, _ = fmt.Fprintln(w, rule)
-	title := fmt.Sprintf("vycheck %s  |  mode: %s  |  %s", rep.Version, strings.ToUpper(string(rep.Mode)), rep.StartedAt.UTC().Format("2006-01-02 15:04:05 UTC"))
-	if !en {
-		title = fmt.Sprintf("vycheck %s  |  режим: %s  |  %s", rep.Version, strings.ToUpper(string(rep.Mode)), rep.StartedAt.UTC().Format("2006-01-02 15:04:05 UTC"))
+	// Top summary bar
+	_, _ = fmt.Fprintln(w, boxTop("", pal))
+	leftHdr := pal.boldCy("vycheck " + rep.Version)
+	midHdr := "режим: " + strings.ToUpper(string(rep.Mode))
+	if en {
+		midHdr = "mode: " + strings.ToUpper(string(rep.Mode))
 	}
-	_, _ = fmt.Fprintln(w, pal.boldCy(title))
-	_, _ = fmt.Fprintln(w, rule)
+	rightHdr := pal.dim(rep.StartedAt.UTC().Format("2006-01-02 15:04 UTC"))
+	hdrLine := padRight(leftHdr, 22) + padRight(pal.bold(midHdr), 28) + padLeft(rightHdr, 22)
+	_, _ = fmt.Fprintln(w, boxRow(hdrLine, pal))
+	_, _ = fmt.Fprintln(w, boxBottom(pal))
 
 	// 1. Environment warnings / distortions
 	if len(rep.Findings) > 0 {
-		_, _ = fmt.Fprintln(w)
-		for _, f := range rep.Findings {
+		title := "Предупреждения среды"
+		if en {
+			title = "Environment Alerts"
+		}
+		_, _ = fmt.Fprintln(w, boxTop(title, pal))
+		for idx, f := range rep.Findings {
+			if idx > 0 {
+				_, _ = fmt.Fprintln(w, boxSub("", pal))
+			}
 			tag := "[INFO]"
 			col := pal.cyan
 			switch f.Severity {
@@ -74,11 +85,18 @@ func WriteTerminal(w io.Writer, rep *model.Report, opts Options) {
 				tag = "[ALERT]"
 				col = pal.red
 			}
-			_, _ = fmt.Fprintf(w, "%s %s: %s\n", col(tag), pal.bold(f.Title), f.Detail)
+			for i, ln := range wrapVis(tag+" "+f.Title+": "+f.Detail, innerWidth) {
+				if i == 0 {
+					_, _ = fmt.Fprintln(w, boxRow(col(ln), pal))
+				} else {
+					_, _ = fmt.Fprintln(w, boxRow("  "+col(truncVis(ln, innerWidth-2)), pal))
+				}
+			}
 		}
+		_, _ = fmt.Fprintln(w, boxBottom(pal))
 	}
 
-	// 2. Kernel / BBR audit (shown in med/full, or when present)
+	// 2. Kernel / BBR audit
 	if rep.KernelNet != nil {
 		renderKernelAudit(w, rep.KernelNet, pal, en)
 	}
@@ -93,7 +111,8 @@ func WriteTerminal(w io.Writer, rep *model.Report, opts Options) {
 
 	// 4. Dual-stack DNS latency table
 	if len(rep.DNSPing) > 0 {
-		renderDNSPing(w, rep.DNSPing, pal, en)
+		v6Offline := rep.IPv6 != nil && !rep.IPv6.Online && rep.IPv4 != nil && rep.IPv4.Online
+		renderDNSPing(w, rep.DNSPing, v6Offline, pal, en)
 	}
 
 	// 5. Speedtest (EU + RU + HTTPS:443)
@@ -109,84 +128,112 @@ func WriteTerminal(w io.Writer, rep *model.Report, opts Options) {
 		renderHWBench(w, rep.HWBench, pal, en)
 	}
 
-	_, _ = fmt.Fprintln(w)
-	_, _ = fmt.Fprintln(w, rule)
+	// Compact footer box
 	durSec := float64(rep.DurationMs) / 1000.0
+	foot := fmt.Sprintf("Завершено за %.1f сек · временных файлов на диске нет", durSec)
 	if en {
-		_, _ = fmt.Fprintf(w, "%s %.1fs (zero files left on disk)\n", pal.dim("Completed in:"), durSec)
-	} else {
-		_, _ = fmt.Fprintf(w, "%s %.1f сек (следов и временных файлов на диске нет)\n", pal.dim("Завершено за:"), durSec)
+		foot = fmt.Sprintf("Completed in %.1fs · zero files left on disk", durSec)
 	}
+	_, _ = fmt.Fprintln(w, pal.dim("  "+foot))
 }
 
 func renderKernelAudit(w io.Writer, k *model.KernelAudit, pal palette, en bool) {
-	_, _ = fmt.Fprintln(w)
-	hdr := "Сетевой стек ядра (read-only аудит)"
+	hdr := "Сетевой стек ядра (read-only)"
 	if en {
-		hdr = "Kernel network stack (read-only audit)"
+		hdr = "Kernel Network Stack (read-only)"
 	}
-	_, _ = fmt.Fprintln(w, pal.boldCy("== "+hdr+" =="))
+	_, _ = fmt.Fprintln(w, boxTop(hdr, pal))
 
-	bbrStatus := pal.red("OFF")
+	bbrTxt := "OFF"
+	bbrCol := pal.red
 	if k.BBREnabled && k.FQEnabled {
-		bbrStatus = pal.green("OK (" + k.CongestionControl + " + " + k.DefaultQdisc + ")")
+		bbrTxt = "OK (" + k.CongestionControl + " + " + k.DefaultQdisc + ")"
+		bbrCol = pal.green
 	} else if k.BBREnabled {
-		bbrStatus = pal.yellow(k.CongestionControl + " (qdisc=" + k.DefaultQdisc + ", want fq)")
+		bbrTxt = k.CongestionControl + " (qdisc=" + k.DefaultQdisc + ", нужен fq)"
+		if en {
+			bbrTxt = k.CongestionControl + " (qdisc=" + k.DefaultQdisc + ", want fq)"
+		}
+		bbrCol = pal.yellow
 	} else if k.CongestionControl != "" {
-		bbrStatus = pal.yellow(k.CongestionControl + " + " + k.DefaultQdisc)
+		bbrTxt = k.CongestionControl + " + " + k.DefaultQdisc
+		bbrCol = pal.yellow
 	}
 
-	udpBuf := pal.yellow(fmt.Sprintf("rmem=%d KiB / wmem=%d KiB (low for high-speed UDP/QUIC)", k.RmemMax/1024, k.WmemMax/1024))
-	if k.UDPBufOptimal {
-		udpBuf = pal.green(fmt.Sprintf("OK (rmem=%d KiB / wmem=%d KiB)", k.RmemMax/1024, k.WmemMax/1024))
-	} else if k.RmemMax == 0 {
-		udpBuf = pal.dim("n/a")
+	udpTxt := "n/a"
+	udpCol := pal.dim
+	if k.RmemMax > 0 {
+		if k.UDPBufOptimal {
+			udpTxt = fmt.Sprintf("OK (rmem %d KiB / wmem %d KiB)", k.RmemMax/1024, k.WmemMax/1024)
+			udpCol = pal.green
+		} else {
+			udpTxt = fmt.Sprintf("rmem %d KiB / wmem %d KiB (мало для UDP/QUIC)", k.RmemMax/1024, k.WmemMax/1024)
+			if en {
+				udpTxt = fmt.Sprintf("rmem %d KiB / wmem %d KiB (low for UDP/QUIC)", k.RmemMax/1024, k.WmemMax/1024)
+			}
+			udpCol = pal.yellow
+		}
 	}
 
-	p25 := pal.dim(k.Port25Outbound)
+	ifaceTxt := fmt.Sprintf("%s · MTU %d · ip_fwd v4:%s v6:%s",
+		emptyDash(k.PrimaryIface), k.MTU, onOff(k.IPv4Forwarding), onOff(k.IPv6Forwarding))
+
+	p25Txt := k.Port25Outbound
+	p25Col := pal.dim
 	switch k.Port25Outbound {
 	case "blocked":
+		p25Col = pal.green
 		if en {
-			p25 = pal.green("blocked (safe from spam abuse)")
+			p25Txt = "blocked (safe from spam abuse)"
 		} else {
-			p25 = pal.green("закрыт хостером (защита от спам-абуз)")
+			p25Txt = "закрыт хостером (защита от спам-абуз)"
 		}
 	case "open":
+		p25Col = pal.yellow
 		if en {
-			p25 = pal.yellow("open (consider restricting outbound 25/tcp)")
+			p25Txt = "open (consider restricting outbound 25/tcp)"
 		} else {
-			p25 = pal.yellow("открыт (рекомендуется контролировать исходящий 25/tcp)")
+			p25Txt = "открыт (рекомендуется контролировать 25/tcp)"
 		}
 	}
 
+	const kw = 17
 	if en {
-		_, _ = fmt.Fprintf(w, "  %-22s %s\n", "TCP BBR + fq:", bbrStatus)
-		_, _ = fmt.Fprintf(w, "  %-22s %s\n", "UDP / QUIC Buffers:", udpBuf)
-		_, _ = fmt.Fprintf(w, "  %-22s iface=%s  mtu=%d  ip_fwd(v4=%v, v6=%v)  port25=%s\n",
-			"Interface & Routing:", emptyDash(k.PrimaryIface), k.MTU, k.IPv4Forwarding, k.IPv6Forwarding, p25)
+		printLines(w, boxKV("TCP BBR + fq", bbrTxt, bbrCol, kw, pal))
+		printLines(w, boxKV("UDP / QUIC Buf", udpTxt, udpCol, kw, pal))
+		printLines(w, boxKV("Interface", ifaceTxt, nil, kw, pal))
+		printLines(w, boxKV("Outbound 25/tcp", p25Txt, p25Col, kw, pal))
 		if k.BBRCommandHint != "" {
-			_, _ = fmt.Fprintf(w, "  %-22s %s\n", pal.yellow("Enable BBR hint:"), pal.dim(k.BBRCommandHint))
+			_, _ = fmt.Fprintln(w, boxSub("Enable BBR hint", pal))
+			for _, ln := range wrapVis(k.BBRCommandHint, innerWidth) {
+				_, _ = fmt.Fprintln(w, boxRow(pal.dim(ln), pal))
+			}
 		}
 	} else {
-		_, _ = fmt.Fprintf(w, "  %-22s %s\n", "TCP BBR + fq:", bbrStatus)
-		_, _ = fmt.Fprintf(w, "  %-22s %s\n", "Буферы UDP / QUIC:", udpBuf)
-		_, _ = fmt.Fprintf(w, "  %-22s iface=%s  mtu=%d  ip_fwd(v4=%v, v6=%v)  порт 25=%s\n",
-			"Интерфейс и роутинг:", emptyDash(k.PrimaryIface), k.MTU, k.IPv4Forwarding, k.IPv6Forwarding, p25)
+		printLines(w, boxKV("TCP BBR + fq", bbrTxt, bbrCol, kw, pal))
+		printLines(w, boxKV("Буферы UDP/QUIC", udpTxt, udpCol, kw, pal))
+		printLines(w, boxKV("Интерфейс", ifaceTxt, nil, kw, pal))
+		printLines(w, boxKV("Порт 25/tcp", p25Txt, p25Col, kw, pal))
 		if k.BBRCommandHint != "" {
-			_, _ = fmt.Fprintf(w, "  %-22s %s\n", pal.yellow("Команда для BBR:"), pal.dim(k.BBRCommandHint))
+			_, _ = fmt.Fprintln(w, boxSub("Команда включения BBR", pal))
+			for _, ln := range wrapVis(k.BBRCommandHint, innerWidth) {
+				_, _ = fmt.Fprintln(w, boxRow(pal.dim(ln), pal))
+			}
 		}
 	}
+	_, _ = fmt.Fprintln(w, boxBottom(pal))
 }
 
 func renderStack(w io.Writer, st *model.StackReport, expectedCC string, opts Options, pal palette, en bool) {
-	_, _ = fmt.Fprintln(w)
 	famLabel := strings.ToUpper(st.Family)
 	if !st.Online {
+		msg := famLabel + " · недоступен / не настроен"
 		if en {
-			_, _ = fmt.Fprintf(w, "%s %s\n", pal.boldCy("== "+famLabel+" =="), pal.dim("offline / not configured"))
-		} else {
-			_, _ = fmt.Fprintf(w, "%s %s\n", pal.boldCy("== "+famLabel+" =="), pal.dim("недоступен / не настроен"))
+			msg = famLabel + " · offline / not configured"
 		}
+		_, _ = fmt.Fprintln(w, boxTop(famLabel, pal))
+		_, _ = fmt.Fprintln(w, boxRow(pal.dim(msg), pal))
+		_, _ = fmt.Fprintln(w, boxBottom(pal))
 		return
 	}
 
@@ -197,114 +244,128 @@ func renderStack(w io.Writer, st *model.StackReport, expectedCC string, opts Opt
 		dispIP = netx.MaskIP(dispIP)
 	}
 
-	_, _ = fmt.Fprintf(w, "%s\n", pal.boldCy(fmt.Sprintf("== %s: %s ==", famLabel, dispIP)))
+	// Card A: Exit IP + Google Internal Geo DB + GeoIP Consensus + Cleanliness
+	_, _ = fmt.Fprintln(w, boxTop(famLabel+" · "+dispIP, pal))
 
+	const kw = 17
 	asnText := "-"
 	if st.Identity.ASN > 0 {
-		asnText = fmt.Sprintf("AS%d %s [%s]", st.Identity.ASN, st.Identity.ASName, emptyDash(st.Identity.ASCountry))
-	}
-	natNote := "Direct Public IP"
-	if !en {
-		natNote = "Прямой белый IP на интерфейсе"
-	}
-	if st.Identity.NATDetected {
-		if en {
-			natNote = "1:1 Cloud NAT (local " + st.Identity.LocalIP + ")"
-		} else {
-			natNote = "За NAT (" + st.Identity.LocalIP + ")"
+		asnText = fmt.Sprintf("AS%d %s [%s]", st.Identity.ASN, cleanOrgName(st.Identity.ASName), emptyDash(st.Identity.ASCountry))
+		if st.Identity.BGPPrefix != "" {
+			asnText += " · " + st.Identity.BGPPrefix
 		}
 	}
+	natNote := "прямой белый IP"
+	if en {
+		natNote = "direct public IP"
+	}
+	if st.Identity.NATDetected {
+		natNote = "NAT (" + st.Identity.LocalIP + ")"
+	}
+	ptrAndNat := emptyDash(st.Identity.PTR) + " · " + natNote
 
 	if en {
-		_, _ = fmt.Fprintf(w, "  %-22s %s  (Prefix: %s)\n", "BGP / ASN:", pal.bold(asnText), emptyDash(st.Identity.BGPPrefix))
-		_, _ = fmt.Fprintf(w, "  %-22s %s  |  %s\n", "PTR (rDNS) / NIC:", emptyDash(st.Identity.PTR), natNote)
+		printLines(w, boxKV("BGP / ASN", asnText, pal.bold, kw, pal))
+		printLines(w, boxKV("PTR / NIC", ptrAndNat, nil, kw, pal))
 	} else {
-		_, _ = fmt.Fprintf(w, "  %-22s %s  (Префикс: %s)\n", "Автономка (BGP):", pal.bold(asnText), emptyDash(st.Identity.BGPPrefix))
-		_, _ = fmt.Fprintf(w, "  %-22s %s  |  %s\n", "PTR (rDNS) / Сеть:", emptyDash(st.Identity.PTR), natNote)
+		printLines(w, boxKV("Автономка", asnText, pal.bold, kw, pal))
+		printLines(w, boxKV("PTR / Сеть", ptrAndNat, nil, kw, pal))
 	}
 
-	// Priority Block: Google Internal Geo DB
-	renderGoogleGeo(w, &st.GoogleGeo, opts.Lang, pal, en)
+	// Subsection: Google Internal Geo DB
+	renderGoogleGeoSub(w, &st.GoogleGeo, opts.Lang, pal, en)
 
-	// GeoIP Consensus
-	renderGeoConsensus(w, &st.Geo, expectedCC, opts.Lang, pal, en)
+	// Subsection: GeoIP Consensus
+	renderGeoConsensusSub(w, &st.Geo, expectedCC, opts.Lang, pal, en)
 
-	// Reputation & DNSBL
+	// Subsection: Reputation & DNSBL
 	if st.Reputation != nil {
-		renderReputation(w, st.Reputation, pal, en)
+		renderReputationSub(w, st.Reputation, pal, en)
 	}
+	_, _ = fmt.Fprintln(w, boxBottom(pal))
 
-	// Services without login
+	// Card B: Services & AI without login
 	if len(st.Services) > 0 {
-		renderServices(w, st.Services, pal, en)
+		renderServicesCard(w, famLabel, st.Services, pal, en)
 	}
 
-	// MTR ASN Path
+	// Card C: MTR Autonomous Systems Path
 	if st.MTR != nil {
-		renderMTR(w, st.MTR, opts.Detail, pal, en)
+		renderMTRCard(w, famLabel, st.Identity.ASN, st.MTR, opts.Detail, pal, en)
 	}
 }
 
-func renderGoogleGeo(w io.Writer, g *model.GoogleGeoReport, lang i18n.Lang, pal palette, en bool) {
-	_, _ = fmt.Fprintln(w)
-	hdr := "  [Регион по внутренней БД Google]"
+func renderGoogleGeoSub(w io.Writer, g *model.GoogleGeoReport, lang i18n.Lang, pal palette, en bool) {
+	sub := "Регион по внутренней БД Google"
 	if en {
-		hdr = "  [Google Internal Geo Database]"
+		sub = "Google Internal Geo Database"
 	}
-	_, _ = fmt.Fprintln(w, pal.bold(hdr))
+	_, _ = fmt.Fprintln(w, boxSub(sub, pal))
 
+	const kw = 17
 	primaryLabel := i18n.CountryLabel(lang, g.PrimaryCountry)
 	if g.SubRegion != "" {
-		primaryLabel += " / " + g.SubRegion
+		primaryLabel += " · " + g.SubRegion
 	}
 	verdictCol := pal.green
 	if g.DriftDetected {
 		verdictCol = pal.yellow
-	}
-	if g.PrimaryCountry == "" {
+	} else if g.PrimaryCountry == "" {
 		verdictCol = pal.dim
 	}
 
 	edgeText := "-"
 	if g.GGCIATA != "" {
-		edgeText = fmt.Sprintf("%s (%s, %s)", g.GGCIATA, emptyDash(g.GGCCity), emptyDash(g.GGCCountry))
+		if g.GGCCity != "" {
+			edgeText = fmt.Sprintf("%s (%s, %s)", g.GGCIATA, g.GGCCity, g.GGCCountry)
+		} else {
+			edgeText = g.GGCIATA
+		}
 	}
 
-	if en {
-		_, _ = fmt.Fprintf(w, "    %-20s %s   |   GGC Cache PoP: %s\n", "Google DB Region:", verdictCol(primaryLabel), pal.cyan(edgeText))
-	} else {
-		_, _ = fmt.Fprintf(w, "    %-20s %s   |   Кэш-узел GGC: %s\n", "Вердикт БД Google:", verdictCol(primaryLabel), pal.cyan(edgeText))
-	}
-
-	var parts []string
+	var sigParts []string
 	for _, s := range g.Signals {
 		val := s.Country
 		if val == "" {
 			if strings.Contains(strings.ToLower(s.Detail), "unknown") {
-				val = "Unknown"
+				val = "??"
 			} else {
 				val = "-"
 			}
 		}
-		parts = append(parts, fmt.Sprintf("%s=%s", shortGoogleSignalName(s.ID), val))
+		sigParts = append(sigParts, fmt.Sprintf("%s:%s", shortGoogleSignalName(s.ID), val))
 	}
-	_, _ = fmt.Fprintf(w, "    %-20s %s\n", pal.dim("Signals:"), pal.dim(strings.Join(parts, "  ")))
+
+	if en {
+		printLines(w, boxKV("Google DB", primaryLabel, verdictCol, kw, pal))
+		printLines(w, boxKV("GGC Cache PoP", edgeText, pal.cyan, kw, pal))
+		printLines(w, boxKV("Signals", strings.Join(sigParts, "  "), pal.dim, kw, pal))
+	} else {
+		printLines(w, boxKV("Вердикт Google", primaryLabel, verdictCol, kw, pal))
+		printLines(w, boxKV("Кэш-узел GGC", edgeText, pal.cyan, kw, pal))
+		printLines(w, boxKV("Срезы БД", strings.Join(sigParts, "  "), pal.dim, kw, pal))
+	}
 
 	if g.DriftDetected && g.DriftNote != "" {
-		_, _ = fmt.Fprintf(w, "    %s\n", pal.yellow("! "+g.DriftNote))
+		for i, ln := range wrapVis("! "+g.DriftNote, innerWidth) {
+			if i > 0 {
+				ln = "  " + truncVis(ln, innerWidth-2)
+			}
+			_, _ = fmt.Fprintln(w, boxRow(pal.yellow(ln), pal))
+		}
 	}
 }
 
 func shortGoogleSignalName(id string) string {
 	switch id {
 	case "google_core":
-		return "Core/Gemini"
+		return "Core"
 	case "google_search":
 		return "Search"
 	case "google_play":
 		return "Play"
 	case "youtube_gl":
-		return "YouTube"
+		return "YT"
 	case "google_ggc":
 		return "GGC"
 	default:
@@ -312,15 +373,15 @@ func shortGoogleSignalName(id string) string {
 	}
 }
 
-func renderGeoConsensus(w io.Writer, geoRep *model.GeoConsensusReport, expectedCC string, lang i18n.Lang, pal palette, en bool) {
-	_, _ = fmt.Fprintln(w)
-	hdr := "  [Консенсус баз GeoIP и CDN]"
+func renderGeoConsensusSub(w io.Writer, geoRep *model.GeoConsensusReport, expectedCC string, lang i18n.Lang, pal palette, en bool) {
+	sub := fmt.Sprintf("Консенсус баз GeoIP и CDN (%d/%d · %d%%)", geoRep.AgreeCount, geoRep.TotalAnswered, geoRep.AgreementPct)
 	if en {
-		hdr = "  [GeoIP Databases & CDN Consensus]"
+		sub = fmt.Sprintf("GeoIP & CDN Consensus (%d/%d · %d%%)", geoRep.AgreeCount, geoRep.TotalAnswered, geoRep.AgreementPct)
 	}
-	_, _ = fmt.Fprintln(w, pal.bold(hdr))
+	_, _ = fmt.Fprintln(w, boxSub(sub, pal))
 
-	consText := fmt.Sprintf("%s — %d/%d (%d%%)", i18n.CountryLabel(lang, geoRep.Country), geoRep.AgreeCount, geoRep.TotalAnswered, geoRep.AgreementPct)
+	const kw = 17
+	consText := i18n.CountryLabel(lang, geoRep.Country)
 	col := pal.green
 	if geoRep.AgreementPct < 80 {
 		col = pal.yellow
@@ -328,46 +389,92 @@ func renderGeoConsensus(w io.Writer, geoRep *model.GeoConsensusReport, expectedC
 	if geoRep.MatchesExpected != nil && !*geoRep.MatchesExpected {
 		col = pal.red
 		if en {
-			consText += fmt.Sprintf("  [MISMATCH: expected %s]", strings.ToUpper(expectedCC))
+			consText += fmt.Sprintf(" [MISMATCH: want %s]", strings.ToUpper(expectedCC))
 		} else {
-			consText += fmt.Sprintf("  [НЕСОВПАДЕНИЕ: заявлен %s]", strings.ToUpper(expectedCC))
+			consText += fmt.Sprintf(" [НЕСОВПАДЕНИЕ: ждали %s]", strings.ToUpper(expectedCC))
 		}
 	}
 	if en {
-		_, _ = fmt.Fprintf(w, "    %-20s %s\n", "Primary Region:", col(consText))
+		printLines(w, boxKV("Primary Region", consText, col, kw, pal))
 	} else {
-		_, _ = fmt.Fprintf(w, "    %-20s %s\n", "Основной регион:", col(consText))
+		printLines(w, boxKV("Основной регион", consText, col, kw, pal))
 	}
 
-	var tokens []string
+	// Render 3 neat 24-char columns per row (24*3 = 72 inner width!)
+	const colW = 24
+	var cells []string
 	for _, e := range geoRep.Entries {
 		cc := e.Country
 		if cc == "" {
 			cc = "--"
 		}
-		tok := fmt.Sprintf("%s:%s", e.Name, cc)
-		if e.Country != "" && e.Country != geoRep.Country {
-			tok = pal.yellow(tok)
+		shortProv := shortProviderName(e.ID, e.Name)
+		plain := fmt.Sprintf("%s: %s", shortProv, cc)
+		styled := pal.dim(shortProv+": ") + pal.bold(cc)
+		if cc == "--" {
+			styled = pal.dim(plain)
+		} else if e.Country != geoRep.Country {
+			styled = pal.yellow(plain)
 		}
-		tokens = append(tokens, tok)
+		cells = append(cells, padRight(styled, colW))
 	}
-	for i := 0; i < len(tokens); i += 5 {
-		end := i + 5
-		if end > len(tokens) {
-			end = len(tokens)
+	for i := 0; i < len(cells); i += 3 {
+		row := cells[i]
+		if i+1 < len(cells) {
+			row += cells[i+1]
 		}
-		_, _ = fmt.Fprintf(w, "    %s\n", strings.Join(tokens[i:end], "  |  "))
+		if i+2 < len(cells) {
+			row += cells[i+2]
+		}
+		_, _ = fmt.Fprintln(w, boxRow(row, pal))
 	}
 }
 
-func renderReputation(w io.Writer, rep *model.ReputationReport, pal palette, en bool) {
-	_, _ = fmt.Fprintln(w)
-	hdr := "  [Чистота IP, тип подсети и риск-скоринг]"
-	if en {
-		hdr = "  [IP Cleanliness, Subnet Type & Risk Score]"
+func shortProviderName(id, fallback string) string {
+	switch id {
+	case "ripe_rdap":
+		return "RIPE/RDAP"
+	case "maxmind":
+		return "MaxMind"
+	case "ipinfo":
+		return "IPinfo"
+	case "cloudflare":
+		return "Cloudflare"
+	case "ipregistry":
+		return "ipregistry"
+	case "ipapi_is":
+		return "ipapi.is"
+	case "ipapi_co":
+		return "ipapi.co"
+	case "ipwhois":
+		return "ipwho.is"
+	case "ipquery":
+		return "ipquery.io"
+	case "country_is":
+		return "country.is"
+	case "geojs":
+		return "geojs.io"
+	case "ip_api_com":
+		return "ip-api.com"
+	case "iplocation":
+		return "iplocation"
+	case "2ip":
+		return "2ip.io"
+	case "netflix_oca":
+		return "Netflix CDN"
+	default:
+		return truncVis(fallback, 16)
 	}
-	_, _ = fmt.Fprintln(w, pal.bold(hdr))
+}
 
+func renderReputationSub(w io.Writer, rep *model.ReputationReport, pal palette, en bool) {
+	sub := "Чистота IP и риск-скоринг"
+	if en {
+		sub = "IP Cleanliness & Risk Score"
+	}
+	_, _ = fmt.Fprintln(w, boxSub(sub, pal))
+
+	const kw = 17
 	typeCol := pal.cyan
 	if rep.DoubleISP || strings.Contains(strings.ToLower(rep.SpaceType), "residential") || strings.HasPrefix(rep.SpaceType, "ISP") {
 		typeCol = pal.green
@@ -382,116 +489,177 @@ func renderReputation(w io.Writer, rep *model.ReputationReport, pal palette, en 
 	case "high", "critical":
 		riskCol = pal.red
 	}
-	riskStr := riskCol(fmt.Sprintf("%d/100 (%s)", rep.RiskScore, rep.RiskLevel))
 
-	flagsStr := pal.green("clean (none)")
-	if !en {
-		flagsStr = pal.green("чисто (нет меток)")
+	spaceShort := truncVis(rep.SpaceType, 26)
+	typeAndRisk := typeCol(spaceShort) + pal.dim(" · ") + riskCol(fmt.Sprintf("риск %d/100 (%s)", rep.RiskScore, rep.RiskLevel))
+	if en {
+		typeAndRisk = typeCol(spaceShort) + pal.dim(" · ") + riskCol(fmt.Sprintf("risk %d/100 (%s)", rep.RiskScore, rep.RiskLevel))
+	}
+	lblType := "Тип и риск"
+	if en {
+		lblType = "Type & Risk"
+	}
+	_, _ = fmt.Fprintln(w, boxRow(pal.dim(cellLeft(lblType, kw))+" "+typeAndRisk, pal))
+
+	flagsTxt := "чисто (меток нет)"
+	flagsCol := pal.green
+	if en {
+		flagsTxt = "clean (no flags)"
 	}
 	if len(rep.Flags) > 0 {
-		flagsStr = pal.yellow(strings.Join(rep.Flags, ", "))
+		flagsTxt = strings.Join(rep.Flags, ", ")
+		flagsCol = pal.yellow
 	}
-
 	if en {
-		_, _ = fmt.Fprintf(w, "    %-20s %s   |   Risk Score: %s\n", "Address Type:", typeCol(rep.SpaceType), riskStr)
-		_, _ = fmt.Fprintf(w, "    %-20s %s\n", "Active Flags:", flagsStr)
+		printLines(w, boxKV("Flags", flagsTxt, flagsCol, kw, pal))
 	} else {
-		_, _ = fmt.Fprintf(w, "    %-20s %s   |   Индекс риска: %s\n", "Тип IP / подсети:", typeCol(rep.SpaceType), riskStr)
-		_, _ = fmt.Fprintf(w, "    %-20s %s\n", "Флаги детекта:", flagsStr)
+		printLines(w, boxKV("Флаги", flagsTxt, flagsCol, kw, pal))
 	}
 
-	if len(rep.Sources) > 0 {
-		var srcParts []string
-		for _, s := range rep.Sources {
-			if s.Score >= 0 {
-				srcParts = append(srcParts, fmt.Sprintf("%s=%d", s.Name, s.Score))
-			} else if s.Type != "" {
-				srcParts = append(srcParts, fmt.Sprintf("%s(%s)", s.Name, s.Type))
-			}
+	var srcParts []string
+	for _, s := range rep.Sources {
+		if s.Score >= 0 {
+			srcParts = append(srcParts, fmt.Sprintf("%s:%d", s.Name, s.Score))
+		} else if s.Type != "" {
+			srcParts = append(srcParts, fmt.Sprintf("%s(%s)", s.Name, s.Type))
 		}
-		if len(srcParts) > 0 {
-			_, _ = fmt.Fprintf(w, "    %-20s %s\n", pal.dim("Sources:"), pal.dim(strings.Join(srcParts, "  |  ")))
+	}
+	if len(srcParts) > 0 {
+		lblSrc := "Базы"
+		if en {
+			lblSrc = "Sources"
 		}
+		printLines(w, boxKV(lblSrc, strings.Join(srcParts, " · "), pal.dim, kw, pal))
 	}
 
 	if rep.DNSBL != nil {
-		dnsblTxt := pal.green(fmt.Sprintf("%d/%d clean", rep.DNSBL.Clean, rep.DNSBL.Checked))
+		dnsblTxt := fmt.Sprintf("%d/%d clean", rep.DNSBL.Clean, rep.DNSBL.Checked)
+		dnsblCol := pal.green
 		if rep.DNSBL.Listed > 0 {
-			dnsblTxt = pal.red(fmt.Sprintf("LISTED in %d/%d (%s)", rep.DNSBL.Listed, rep.DNSBL.Checked, strings.Join(rep.DNSBL.Zones, ", ")))
+			dnsblTxt = fmt.Sprintf("LISTED %d/%d (%s)", rep.DNSBL.Listed, rep.DNSBL.Checked, strings.Join(rep.DNSBL.Zones, ", "))
+			dnsblCol = pal.red
 		}
-		_, _ = fmt.Fprintf(w, "    %-20s %s\n", "DNSBL Blacklists:", dnsblTxt)
+		printLines(w, boxKV("DNSBL", dnsblTxt, dnsblCol, kw, pal))
 	}
 }
 
-func renderServices(w io.Writer, list []model.ServiceResult, pal palette, en bool) {
-	_, _ = fmt.Fprintln(w)
-	hdr := "  [Доступность сервисов и ИИ без логина]"
+func renderServicesCard(w io.Writer, famLabel string, list []model.ServiceResult, pal palette, en bool) {
+	hdr := fmt.Sprintf("Доступность сервисов и ИИ без логина (%s)", famLabel)
 	if en {
-		hdr = "  [Unauthenticated Service & AI Availability]"
+		hdr = fmt.Sprintf("Unauthenticated Services & AI (%s)", famLabel)
 	}
-	_, _ = fmt.Fprintln(w, pal.bold(hdr))
+	_, _ = fmt.Fprintln(w, boxTop(hdr, pal))
 
+	// Two strictly aligned 35-rune cells separated by " │ " (35 + 3 + 34 = 72 inner runes)
+	const leftW = 35
+	const rightW = 34
 	for i := 0; i < len(list); i += 2 {
-		left := formatServiceCell(list[i], pal)
-		right := ""
+		c1 := formatServiceColumn(list[i], leftW, pal)
+		c2 := strings.Repeat(" ", rightW)
 		if i+1 < len(list) {
-			right = formatServiceCell(list[i+1], pal)
+			c2 = formatServiceColumn(list[i+1], rightW, pal)
 		}
-		_, _ = fmt.Fprintf(w, "    %-44s %s\n", left, right)
+		_, _ = fmt.Fprintln(w, boxRow(c1+pal.dim(" │ ")+c2, pal))
 	}
+	_, _ = fmt.Fprintln(w, boxBottom(pal))
 }
 
-func formatServiceCell(s model.ServiceResult, pal palette) string {
-	var badge string
+func formatServiceColumn(s model.ServiceResult, totalW int, pal palette) string {
+	name := shortServiceName(s.ID, s.Name)
+	const badgeMax = 14
+	nameW := totalW - badgeMax - 1
+
+	var plainBadge string
+	var col func(string) string
 	switch s.State {
 	case model.ServiceAvailable:
-		tag := "OK"
+		plainBadge = "OK"
 		if s.Region != "" {
-			tag = "OK [" + s.Region + "]"
+			plainBadge = "OK [" + s.Region + "]"
 		}
 		if s.Detail == "Full catalogue" {
-			tag += " Full"
+			plainBadge += " Full"
 		}
-		badge = pal.green(tag)
+		col = pal.green
 	case model.ServiceRestricted:
-		tag := "WARN"
+		plainBadge = "WARN"
 		if s.Region != "" {
-			tag += " [" + s.Region + "]"
+			plainBadge = "ORIG [" + s.Region + "]"
 		}
-		if s.Detail != "" {
-			tag += " " + truncateStr(s.Detail, 16)
-		}
-		badge = pal.yellow(tag)
+		col = pal.yellow
 	case model.ServiceChallenged:
-		badge = pal.yellow("CAPTCHA")
+		plainBadge = "CAPTCHA"
+		col = pal.yellow
 	case model.ServiceBlocked:
-		tag := "BLOCKED"
+		plainBadge = "BLOCK"
 		if s.Region != "" {
-			tag += " [" + s.Region + "]"
+			plainBadge = "BLOCK [" + s.Region + "]"
 		}
-		badge = pal.red(tag)
+		col = pal.red
 	default:
-		badge = pal.dim("ERR")
+		plainBadge = "ERR"
+		col = pal.dim
 	}
-	return fmt.Sprintf("%-24s %s", s.Name+":", badge)
+	plainBadge = truncVis(plainBadge, badgeMax)
+	styledBadge := padRight(col(plainBadge), badgeMax)
+	return cellLeft(name, nameW) + " " + styledBadge
 }
 
-func renderMTR(w io.Writer, m *model.MTRSummaryReport, detail bool, pal palette, en bool) {
-	_, _ = fmt.Fprintln(w)
-	hdr := fmt.Sprintf("  [Маршрутизация по автономкам (MTR/%s)  |  балл: %d/100  |  floor: %.1f мс]", strings.ToUpper(m.Method), m.Score, m.FloorMs)
-	if en {
-		hdr = fmt.Sprintf("  [Autonomous Systems Path (MTR/%s)  |  score: %d/100  |  floor: %.1f ms]", strings.ToUpper(m.Method), m.Score, m.FloorMs)
+func shortServiceName(id, fallback string) string {
+	switch id {
+	case "google_captcha":
+		return "Google Search"
+	case "cloudflare_edge":
+		return "Cloudflare Edge"
+	case "youtube_premium":
+		return "YouTube Premium"
+	case "youtube_music":
+		return "YouTube Music"
+	case "chatgpt_web":
+		return "ChatGPT Web"
+	case "chatgpt_app":
+		return "ChatGPT Mobile"
+	case "claude":
+		return "Claude AI"
+	case "notebooklm":
+		return "NotebookLM"
+	case "reddit":
+		return "Reddit Guest"
+	case "apple":
+		return "Apple Services"
+	default:
+		return fallback
 	}
-	_, _ = fmt.Fprintln(w, pal.bold(hdr))
+}
+
+func renderMTRCard(w io.Writer, famLabel string, originASN int, m *model.MTRSummaryReport, detail bool, pal palette, en bool) {
+	hdr := fmt.Sprintf("Автономки · MTR/%s (%s) · %d/100 · floor %.1f ms",
+		strings.ToUpper(m.Method), famLabel, m.Score, m.FloorMs)
+	if en {
+		hdr = fmt.Sprintf("ASN Paths · MTR/%s (%s) · %d/100 · floor %.1f ms",
+			strings.ToUpper(m.Method), famLabel, m.Score, m.FloorMs)
+	}
+	_, _ = fmt.Fprintln(w, boxTop(hdr, pal))
+
 	if m.CapabilityHint != "" {
-		_, _ = fmt.Fprintf(w, "    %s\n", pal.dim(m.CapabilityHint))
+		for _, ln := range wrapVis(m.CapabilityHint, innerWidth) {
+			_, _ = fmt.Fprintln(w, boxRow(pal.dim(ln), pal))
+		}
+		_, _ = fmt.Fprintln(w, boxSub("", pal))
 	}
 
-	_, _ = fmt.Fprintf(w, "    %-24s %-11s %8s %6s  %s\n",
-		pal.dim("Target"), pal.dim("Verdict"), pal.dim("RTT"), pal.dim("Loss"), pal.dim("ASN Path / Transits"))
+	// Columns (total 72 inner runes):
+	// Target(18) + " " + Verdict(7) + " " + RTT(7) + " " + Loss(4) + " " + Path(32) = 72
+	th := cellLeft("Target", 18) + " " +
+		cellLeft("Verdict", 7) + " " +
+		cellRight("RTT", 7) + " " +
+		cellRight("Loss", 4) + " " +
+		cellLeft("ASN Route", 32)
+	_, _ = fmt.Fprintln(w, boxRow(pal.dim(th), pal))
 
 	for _, t := range m.Targets {
 		vCol := pal.cyan
+		vShort := t.Verdict
 		switch t.Verdict {
 		case "direct":
 			vCol = pal.green
@@ -499,24 +667,40 @@ func renderMTR(w io.Writer, m *model.MTRSummaryReport, detail bool, pal palette,
 			vCol = pal.cyan
 		case "transit":
 			vCol = pal.yellow
-		case "detour", "unreachable", "intercepted":
+		case "detour":
 			vCol = pal.red
+		case "unreachable":
+			vCol = pal.red
+			vShort = "down"
+		case "intercepted":
+			vCol = pal.red
+			vShort = "hijack"
 		}
-		rttStr := "-"
+
+		rttTxt := "-"
 		if t.RTTMs > 0 {
-			rttStr = fmt.Sprintf("%.1f ms", t.RTTMs)
+			rttTxt = fmt.Sprintf("%.1fms", t.RTTMs)
 		}
-		chain := formatASNChain(t.ASNPath)
-		if chain == "" && t.Note != "" {
+		lossTxt := fmt.Sprintf("%.0f%%", t.LossPct)
+
+		chain := compactASNChain(t.ASNPath, originASN)
+		if chain == "-" && t.Note != "" {
 			chain = t.Note
 		}
-		_, _ = fmt.Fprintf(w, "    %-24s %-20s %8s %5.0f%%  %s\n",
-			truncateStr(t.Name, 24),
-			vCol(fmt.Sprintf("%-11s", t.Verdict)),
-			rttStr,
-			t.LossPct,
-			chain,
-		)
+		chainLines := wrapASNChain(chain, 32)
+
+		firstRow := cellLeft(shortTargetName(t.ID, t.Name), 18) + " " +
+			padRight(vCol(truncVis(vShort, 7)), 7) + " " +
+			cellRight(rttTxt, 7) + " " +
+			cellRight(lossTxt, 4) + " " +
+			pal.dim(cellLeft(chainLines[0], 32))
+		_, _ = fmt.Fprintln(w, boxRow(firstRow, pal))
+
+		for k := 1; k < len(chainLines); k++ {
+			cont := strings.Repeat(" ", 40) + pal.dim(cellLeft(chainLines[k], 32))
+			_, _ = fmt.Fprintln(w, boxRow(cont, pal))
+		}
+
 		if detail && len(t.Hops) > 0 {
 			for _, h := range t.Hops {
 				if !h.Responded {
@@ -524,129 +708,365 @@ func renderMTR(w io.Writer, m *model.MTRSummaryReport, detail bool, pal palette,
 				}
 				asTxt := ""
 				if h.ASN > 0 {
-					asTxt = fmt.Sprintf("AS%d %s [%s]", h.ASN, h.ASName, h.ASCountry)
+					asTxt = fmt.Sprintf("AS%d %s [%s]", h.ASN, cleanOrgName(h.ASName), h.ASCountry)
 				}
-				_, _ = fmt.Fprintf(w, "       %2d. %-16s %6.1f ms  %s\n", h.TTL, h.Address, h.BestMs, pal.dim(asTxt))
+				hopLine := fmt.Sprintf("  %2d. %s %6.1fms  %s", h.TTL, cellLeft(h.Address, 15), h.BestMs, truncVis(asTxt, 38))
+				_, _ = fmt.Fprintln(w, boxRow(pal.dim(hopLine), pal))
 			}
 		}
 	}
+	_, _ = fmt.Fprintln(w, boxBottom(pal))
 }
 
-func formatASNChain(steps []model.ASNStep) string {
+func shortTargetName(id, fallback string) string {
+	switch id {
+	case "steam_fra":
+		return "Valve / Steam EU"
+	case "instagram":
+		return "Meta / Instagram"
+	case "discord":
+		return "Discord Gateway"
+	case "anthropic":
+		return "Anthropic Claude"
+	case "tg_dc1":
+		return "Telegram DC1 US"
+	case "tg_dc2":
+		return "Telegram DC2 AMS"
+	case "tg_dc3":
+		return "Telegram DC3 US"
+	case "tg_dc4":
+		return "Telegram DC4 AMS"
+	case "tg_dc5":
+		return "Telegram DC5 SG"
+	case "ru_vk_selectel":
+		return "VK / Selectel RU"
+	case "ru_rostelecom":
+		return "Rostelecom RU"
+	case "ru_ertelecom":
+		return "ER-Telecom RU"
+	default:
+		return fallback
+	}
+}
+
+var knownShortASN = map[int]string{
+	13335:  "Cloudflare",
+	15169:  "Google",
+	1299:   "Arelion",
+	3356:   "Lumen",
+	174:    "Cogent",
+	3257:   "GTT",
+	2914:   "NTT",
+	6939:   "HE",
+	6453:   "Tata",
+	6461:   "Zayo",
+	9002:   "RETN",
+	57304:  "RETN-RU",
+	20764:  "Rascom",
+	50952:  "DATAIX",
+	12389:  "Rostelecom",
+	8359:   "MTS",
+	31133:  "MegaFon",
+	3216:   "Beeline",
+	9049:   "ER-Telecom",
+	51570:  "ER-Telecom",
+	20485:  "TTK",
+	13238:  "Yandex",
+	47764:  "VK",
+	47541:  "VK",
+	49505:  "Selectel",
+	62041:  "Telegram",
+	62014:  "Telegram",
+	59930:  "Telegram",
+	16509:  "AWS",
+	20940:  "Akamai",
+	54113:  "Fastly",
+	8075:   "Microsoft",
+	32590:  "Valve",
+	32934:  "Meta",
+	714:    "Apple",
+	399358: "Anthropic",
+	24940:  "Hetzner",
+	16276:  "OVH",
+	14061:  "DigitalOcean",
+}
+
+func cleanOrgName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if idx := strings.Index(s, " - "); idx > 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	return truncVis(s, 24)
+}
+
+func compactASNChain(steps []model.ASNStep, originASN int) string {
 	if len(steps) == 0 {
 		return "-"
 	}
-	parts := make([]string, 0, len(steps))
-	for _, s := range steps {
-		name := truncateStr(s.Name, 14)
-		if name != "" {
-			parts = append(parts, fmt.Sprintf("AS%d(%s)", s.ASN, name))
+	// Omit the server's own origin ASN at hop 0 when there are downstream hops
+	filtered := steps
+	if len(steps) > 1 && originASN > 0 && steps[0].ASN == originASN {
+		filtered = steps[1:]
+	}
+	var parts []string
+	for i, st := range filtered {
+		label, known := knownShortASN[st.ASN]
+		if !known {
+			label = cleanOrgName(st.Name)
+			label = strings.TrimSuffix(label, "-AS")
+			label = truncVis(label, 10)
+		}
+		var tok string
+		if i == len(filtered)-1 {
+			if label != "" {
+				tok = fmt.Sprintf("%s(AS%d)", label, st.ASN)
+			} else {
+				tok = fmt.Sprintf("AS%d", st.ASN)
+			}
 		} else {
-			parts = append(parts, fmt.Sprintf("AS%d", s.ASN))
+			if label != "" {
+				tok = label
+			} else {
+				tok = fmt.Sprintf("AS%d", st.ASN)
+			}
+		}
+		if len(parts) == 0 || parts[len(parts)-1] != tok {
+			parts = append(parts, tok)
 		}
 	}
 	return strings.Join(parts, " -> ")
 }
 
-func renderDNSPing(w io.Writer, list []model.DNSResult, pal palette, en bool) {
-	_, _ = fmt.Fprintln(w)
-	hdr := "Пинг популярных DNS-серверов (IPv4 + IPv6)"
-	if en {
-		hdr = "Popular DNS Resolvers Latency (IPv4 + IPv6)"
+func wrapASNChain(chain string, width int) []string {
+	if utf8.RuneCountInString(chain) <= width {
+		return []string{chain}
 	}
-	_, _ = fmt.Fprintln(w, pal.boldCy("== "+hdr+" =="))
-	_, _ = fmt.Fprintf(w, "  %-18s %-6s %-24s %9s %9s %8s %8s %9s\n",
-		pal.dim("Resolver"), pal.dim("Stack"), pal.dim("Address"), pal.dim("UDP Min"), pal.dim("UDP Avg"), pal.dim("Jitter"), pal.dim("Loss"), pal.dim("DoT/853"))
-
-	for _, r := range list {
-		if !r.Reachable {
-			_, _ = fmt.Fprintf(w, "  %-18s %-6s %-24s %9s %9s %8s %7.0f%% %9s\n",
-				r.Name, r.Family, r.Address, "-", "-", "-", r.LossPct, pal.red("down"))
+	hops := strings.Split(chain, " -> ")
+	var lines []string
+	cur := ""
+	for _, h := range hops {
+		if cur == "" {
+			cur = truncVis(h, width)
 			continue
 		}
-		dotStr := "-"
-		if r.TCPDoTMs > 0 {
-			dotStr = fmt.Sprintf("%.1f ms", r.TCPDoTMs)
+		cand := cur + " -> " + h
+		if utf8.RuneCountInString(cand) <= width {
+			cur = cand
+		} else {
+			lines = append(lines, cur)
+			cur = "-> " + truncVis(h, width-3)
 		}
-		_, _ = fmt.Fprintf(w, "  %-18s %-6s %-24s %6.1f ms %6.1f ms %5.1f ms %7.0f%% %9s\n",
-			r.Name, r.Family, r.Address, r.UDPMsMin, r.UDPMsAvg, r.JitterMs, r.LossPct, dotStr)
 	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	return lines
+}
+
+func renderDNSPing(w io.Writer, list []model.DNSResult, skipOfflineV6 bool, pal palette, en bool) {
+	hdr := "Пинг популярных DNS-серверов"
+	if en {
+		hdr = "Popular DNS Resolvers Latency"
+	}
+	if skipOfflineV6 {
+		if en {
+			hdr += " (IPv4 · IPv6 offline)"
+		} else {
+			hdr += " (IPv4 · IPv6 оффлайн)"
+		}
+	}
+	_, _ = fmt.Fprintln(w, boxTop(hdr, pal))
+
+	// Columns (72 inner runes):
+	// Resolver(13) + " " + St(2) + " " + Address(20) + " " + Min(7) + " " + Avg(7) + " " + Jit(6) + " " + Loss(4) + " " + DoT(6) = 72
+	th := cellLeft("Resolver", 13) + " " +
+		cellLeft("St", 2) + " " +
+		cellLeft("Address", 20) + " " +
+		cellRight("Min", 7) + " " +
+		cellRight("Avg", 7) + " " +
+		cellRight("Jit", 6) + " " +
+		cellRight("Loss", 4) + " " +
+		cellRight("DoT", 6)
+	_, _ = fmt.Fprintln(w, boxRow(pal.dim(th), pal))
+
+	for _, r := range list {
+		if skipOfflineV6 && r.Family == "ipv6" && !r.Reachable {
+			continue
+		}
+		stShort := "v4"
+		if r.Family == "ipv6" {
+			stShort = "v6"
+		}
+		name := strings.TrimSuffix(r.Name, " (RU)")
+		if name == "System Resolver" {
+			name = "System DNS"
+		}
+		if !r.Reachable {
+			row := cellLeft(name, 13) + " " +
+				cellLeft(stShort, 2) + " " +
+				cellLeft(r.Address, 20) + " " +
+				cellRight("-", 7) + " " +
+				cellRight("-", 7) + " " +
+				cellRight("-", 6) + " " +
+				cellRight("100%", 4) + " " +
+				padLeft(pal.red("down"), 6)
+			_, _ = fmt.Fprintln(w, boxRow(row, pal))
+			continue
+		}
+		dotTxt := "-"
+		if r.TCPDoTMs > 0 {
+			dotTxt = truncVis(fmt.Sprintf("%.0fms", r.TCPDoTMs), 6)
+		}
+		minTxt := truncVis(fmt.Sprintf("%.1fms", r.UDPMsMin), 7)
+		avgTxt := fmt.Sprintf("%.1fms", r.UDPMsAvg)
+		jitTxt := fmt.Sprintf("%.1fms", r.JitterMs)
+		lossTxt := fmt.Sprintf("%.0f%%", r.LossPct)
+
+		row := cellLeft(name, 13) + " " +
+			cellLeft(stShort, 2) + " " +
+			cellLeft(r.Address, 20) + " " +
+			padLeft(pal.green(minTxt), 7) + " " +
+			cellRight(avgTxt, 7) + " " +
+			cellRight(jitTxt, 6) + " " +
+			cellRight(lossTxt, 4) + " " +
+			cellRight(dotTxt, 6)
+		_, _ = fmt.Fprintln(w, boxRow(row, pal))
+	}
+	_, _ = fmt.Fprintln(w, boxBottom(pal))
 }
 
 func renderSpeedtest(w io.Writer, sp *model.SpeedReport, pal palette, en bool) {
-	_, _ = fmt.Fprintln(w)
-	hdr := "Скорость канала до узлов Европы и РФ (iperf3 + HTTPS:443)"
+	hdr := "Скорость канала · Европа и РФ (iperf3 + HTTPS:443)"
 	if en {
-		hdr = "Network Speed to Europe & Russia Nodes (iperf3 + HTTPS:443)"
+		hdr = "Bandwidth · Europe & Russia (iperf3 + HTTPS:443)"
 	}
-	_, _ = fmt.Fprintln(w, pal.boldCy("== "+hdr+" =="))
-	_, _ = fmt.Fprintf(w, "  %-22s %-5s %-14s %12s %12s %9s %8s\n",
-		pal.dim("Node / Hub"), pal.dim("Zone"), pal.dim("Proto"), pal.dim("Download"), pal.dim("Upload"), pal.dim("RTT"), pal.dim("Retrans"))
+	_, _ = fmt.Fprintln(w, boxTop(hdr, pal))
+
+	// Columns (72 inner runes):
+	// Node(19) + " " + Zn(3) + " " + Proto(6) + " " + Down(12) + " " + Up(12) + " " + RTT(7) + " " + Retr(7) = 72
+	th := cellLeft("Node / Hub", 19) + " " +
+		cellLeft("Zn", 3) + " " +
+		cellLeft("Proto", 6) + " " +
+		cellRight("Download", 12) + " " +
+		cellRight("Upload", 12) + " " +
+		cellRight("RTT", 7) + " " +
+		cellRight("Retr", 7)
+	_, _ = fmt.Fprintln(w, boxRow(pal.dim(th), pal))
 
 	for _, n := range sp.Nodes {
+		name := strings.TrimSuffix(n.Name, " (TLS)")
 		if n.Status != "ok" {
-			st := pal.yellow(n.Status)
+			st := "busy"
+			stCol := pal.yellow
 			if n.Status == "failed" {
-				st = pal.red("unreachable")
+				st = "down"
+				stCol = pal.red
 			}
-			_, _ = fmt.Fprintf(w, "  %-22s %-5s %-14s %12s %12s %9s %8s\n",
-				truncateStr(n.Name, 22), n.RegionGroup, n.Protocol, st, "-", "-", "-")
+			row := cellLeft(name, 19) + " " +
+				cellLeft(n.RegionGroup, 3) + " " +
+				cellLeft(n.Protocol, 6) + " " +
+				padLeft(stCol(st), 12) + " " +
+				cellRight("-", 12) + " " +
+				cellRight("-", 7) + " " +
+				cellRight("-", 7)
+			_, _ = fmt.Fprintln(w, boxRow(row, pal))
 			continue
 		}
+
 		dl := fmt.Sprintf("%.1f Mbps", n.DownloadMbps)
+		ulCol := pal.dim
 		ul := "-"
 		if n.UploadMbps > 0 {
 			ul = fmt.Sprintf("%.1f Mbps", n.UploadMbps)
+			ulCol = pal.cyan
 		}
 		rtt := "-"
 		if n.RTTMs > 0 {
-			rtt = fmt.Sprintf("%.1f ms", n.RTTMs)
+			rtt = fmt.Sprintf("%.1fms", n.RTTMs)
 		}
-		_, _ = fmt.Fprintf(w, "  %-22s %-5s %-14s %12s %12s %9s %8d\n",
-			truncateStr(n.Name, 22), n.RegionGroup, n.Protocol, pal.green(dl), pal.cyan(ul), rtt, n.Retransmits)
+		retr := formatCompactCount(n.Retransmits)
+
+		row := cellLeft(name, 19) + " " +
+			cellLeft(n.RegionGroup, 3) + " " +
+			cellLeft(n.Protocol, 6) + " " +
+			padLeft(pal.green(dl), 12) + " " +
+			padLeft(ulCol(ul), 12) + " " +
+			cellRight(rtt, 7) + " " +
+			cellRight(retr, 7)
+		_, _ = fmt.Fprintln(w, boxRow(row, pal))
 	}
+
 	if sp.Diagnostic != "" {
-		_, _ = fmt.Fprintf(w, "  %s\n", pal.yellow("! "+sp.Diagnostic))
+		_, _ = fmt.Fprintln(w, boxSub("", pal))
+		for i, ln := range wrapVis("! "+sp.Diagnostic, innerWidth) {
+			if i > 0 {
+				ln = "  " + truncVis(ln, innerWidth-2)
+			}
+			_, _ = fmt.Fprintln(w, boxRow(pal.yellow(ln), pal))
+		}
 	}
+	_, _ = fmt.Fprintln(w, boxBottom(pal))
+}
+
+func formatCompactCount(n int) string {
+	if n >= 10000 {
+		return fmt.Sprintf("%.1fk", float64(n)/1000.0)
+	}
+	return fmt.Sprintf("%d", n)
 }
 
 func renderSysInfo(w io.Writer, s *model.SysInfo, pal palette, en bool) {
-	_, _ = fmt.Fprintln(w)
 	hdr := "Паспорт железа и виртуализации"
 	if en {
 		hdr = "Hardware & Virtualization Passport"
 	}
-	_, _ = fmt.Fprintln(w, pal.boldCy("== "+hdr+" =="))
+	_, _ = fmt.Fprintln(w, boxTop(hdr, pal))
 
-	aesStr := pal.red("Disabled")
-	if s.AESHardware {
-		aesStr = pal.green("Enabled (" + strings.Join(s.CryptoFlags, ", ") + ")")
+	const kw = 17
+	cpuTxt := fmt.Sprintf("%s (%d vCPU", emptyDash(s.CPUModel), s.CPUCores)
+	if s.CPUMHz > 0 {
+		cpuTxt += fmt.Sprintf(" @ %.0f MHz", s.CPUMHz)
 	}
-	upDur := time.Duration(s.UptimeSec) * time.Second
+	if s.CPUCache != "" {
+		cpuTxt += ", " + s.CPUCache
+	}
+	cpuTxt += ")"
+
+	aesTxt := "Disabled"
+	aesCol := pal.red
+	if s.AESHardware {
+		aesTxt = "OK (" + strings.Join(s.CryptoFlags, ", ") + ")"
+		aesCol = pal.green
+	}
+
+	upDur := (time.Duration(s.UptimeSec) * time.Second).Round(time.Minute)
+	osTxt := fmt.Sprintf("%s · %s (%s) · up %s", s.Virtualization, s.OS, s.Kernel, upDur)
+	memTxt := fmt.Sprintf("RAM %s (avail %s) · Swap %s · Disk %s (free %s)",
+		humanBytes(s.RAMTotalBytes), humanBytes(s.RAMAvailBytes), humanBytes(s.SwapTotalBytes),
+		humanBytes(s.DiskTotalBytes), humanBytes(s.DiskFreeBytes))
 
 	if en {
-		_, _ = fmt.Fprintf(w, "  %-22s %s (%d vCPU @ %.0f MHz, cache %s)\n", "CPU:", emptyDash(s.CPUModel), s.CPUCores, s.CPUMHz, emptyDash(s.CPUCache))
-		_, _ = fmt.Fprintf(w, "  %-22s %s\n", "Crypto ISA:", aesStr)
-		_, _ = fmt.Fprintf(w, "  %-22s %s  |  %s (%s)  |  up %s\n", "Virt / OS:", s.Virtualization, s.OS, s.Kernel, upDur.Round(time.Minute))
-		_, _ = fmt.Fprintf(w, "  %-22s RAM %s (%s avail)  |  Swap %s  |  Disk %s (%s free)\n",
-			"Memory & Storage:", humanBytes(s.RAMTotalBytes), humanBytes(s.RAMAvailBytes), humanBytes(s.SwapTotalBytes), humanBytes(s.DiskTotalBytes), humanBytes(s.DiskFreeBytes))
+		printLines(w, boxKV("CPU", cpuTxt, pal.bold, kw, pal))
+		printLines(w, boxKV("Crypto ISA", aesTxt, aesCol, kw, pal))
+		printLines(w, boxKV("Virt / OS", osTxt, nil, kw, pal))
+		printLines(w, boxKV("RAM & Disk", memTxt, nil, kw, pal))
 	} else {
-		_, _ = fmt.Fprintf(w, "  %-22s %s (%d ядер @ %.0f МГц, кэш %s)\n", "Процессор:", emptyDash(s.CPUModel), s.CPUCores, s.CPUMHz, emptyDash(s.CPUCache))
-		_, _ = fmt.Fprintf(w, "  %-22s %s\n", "Крипто-ускорение:", aesStr)
-		_, _ = fmt.Fprintf(w, "  %-22s %s  |  %s (%s)  |  up %s\n", "Виртуализация / ОС:", s.Virtualization, s.OS, s.Kernel, upDur.Round(time.Minute))
-		_, _ = fmt.Fprintf(w, "  %-22s RAM %s (свободно %s)  |  Swap %s  |  Диск %s (свободно %s)\n",
-			"Память и диск:", humanBytes(s.RAMTotalBytes), humanBytes(s.RAMAvailBytes), humanBytes(s.SwapTotalBytes), humanBytes(s.DiskTotalBytes), humanBytes(s.DiskFreeBytes))
+		printLines(w, boxKV("Процессор", cpuTxt, pal.bold, kw, pal))
+		printLines(w, boxKV("Криптофлаги", aesTxt, aesCol, kw, pal))
+		printLines(w, boxKV("Вирт. / ОС", osTxt, nil, kw, pal))
+		printLines(w, boxKV("Память и диск", memTxt, nil, kw, pal))
 	}
+	_, _ = fmt.Fprintln(w, boxBottom(pal))
 }
 
 func renderHWBench(w io.Writer, b *model.HWBench, pal palette, en bool) {
-	_, _ = fmt.Fprintln(w)
-	hdr := "Бенчмарк железа: % выделенного CPU, шифрование AEAD, память и диск"
+	hdr := "Бенчмарк железа · % ядра CPU, шифрование AEAD, ОЗУ и диск"
 	if en {
-		hdr = "Hardware Benchmark: Allocated CPU %, AEAD Crypto, RAM & Disk I/O"
+		hdr = "Hardware Benchmark · CPU %, AEAD Crypto, RAM & Disk I/O"
 	}
-	_, _ = fmt.Fprintln(w, pal.boldCy("== "+hdr+" =="))
+	_, _ = fmt.Fprintln(w, boxTop(hdr, pal))
 
+	const kw = 17
 	pctCol := pal.green
 	if b.EstimatedCorePct < 80 || b.CPUStealPct >= 5 {
 		pctCol = pal.yellow
@@ -654,35 +1074,63 @@ func renderHWBench(w io.Writer, b *model.HWBench, pal palette, en bool) {
 	if b.EstimatedCorePct < 50 || b.CPUStealPct >= 15 {
 		pctCol = pal.red
 	}
-	allocText := pctCol(fmt.Sprintf("~%d%% (%s)", b.EstimatedCorePct, b.CPUAllocationGrade))
+
+	cpuLine := fmt.Sprintf("1c: %.0f ev/s · all: %.0f ev/s (x%.2f) · steal %.1f%%",
+		b.CPUSingleEventsSec, b.CPUMultiEventsSec, b.CPUScalingRatio, b.CPUStealPct)
+	allocLine := fmt.Sprintf("~%d%% · %s [%s]", b.EstimatedCorePct, b.CPUAllocationGrade, b.ReferenceBaseline)
+	aeadLine := fmt.Sprintf("AES-GCM %.2f / %.2f Gbps · ChaCha20 %.2f / %.2f Gbps",
+		b.AES128GCMSingleGbps, b.AES128GCMMultiGbps, b.ChaCha20SingleGbps, b.ChaCha20MultiGbps)
+	ramLine := fmt.Sprintf("Read %.0f MB/s · Write %.0f MB/s", b.RAMReadMBps, b.RAMWriteMBps)
 
 	if en {
-		_, _ = fmt.Fprintf(w, "  %-22s 1-Core: %.0f ev/s  |  Multi: %.0f ev/s (scaling %.2fx)  |  Steal: %.1f%%\n",
-			"CPU Compute:", b.CPUSingleEventsSec, b.CPUMultiEventsSec, b.CPUScalingRatio, b.CPUStealPct)
-		_, _ = fmt.Fprintf(w, "  %-22s %s  [ref: %s]\n", "Allocated Core Share:", allocText, b.ReferenceBaseline)
-		_, _ = fmt.Fprintf(w, "  %-22s AES-128-GCM: %.2f Gbps (1c) / %.2f Gbps (all)  |  ChaCha20: %.2f / %.2f Gbps\n",
-			"AEAD Crypto (TLS):", b.AES128GCMSingleGbps, b.AES128GCMMultiGbps, b.ChaCha20SingleGbps, b.ChaCha20MultiGbps)
-		_, _ = fmt.Fprintf(w, "  %-22s Read %.0f MB/s  |  Write %.0f MB/s\n", "RAM Throughput:", b.RAMReadMBps, b.RAMWriteMBps)
+		printLines(w, boxKV("CPU Prime", cpuLine, nil, kw, pal))
+		printLines(w, boxKV("Core Share", allocLine, pctCol, kw, pal))
+		printLines(w, boxKV("AEAD Crypto", aeadLine, pal.cyan, kw, pal))
+		printLines(w, boxKV("RAM Speed", ramLine, nil, kw, pal))
 	} else {
-		_, _ = fmt.Fprintf(w, "  %-22s 1 поток: %.0f ev/s  |  Все ядра: %.0f ev/s (x%.2f)  |  Steal: %.1f%%\n",
-			"Тест CPU (prime):", b.CPUSingleEventsSec, b.CPUMultiEventsSec, b.CPUScalingRatio, b.CPUStealPct)
-		_, _ = fmt.Fprintf(w, "  %-22s %s  [эталон: %s]\n", "Выделенный % ядра:", allocText, b.ReferenceBaseline)
-		_, _ = fmt.Fprintf(w, "  %-22s AES-128-GCM: %.2f Гбит/с (1c) / %.2f Гбит/с (все)  |  ChaCha20: %.2f / %.2f Гбит/с\n",
-			"Шифрование AEAD:", b.AES128GCMSingleGbps, b.AES128GCMMultiGbps, b.ChaCha20SingleGbps, b.ChaCha20MultiGbps)
-		_, _ = fmt.Fprintf(w, "  %-22s Чтение %.0f МБ/с  |  Запись %.0f МБ/с\n", "Скорость ОЗУ:", b.RAMReadMBps, b.RAMWriteMBps)
+		printLines(w, boxKV("Тест CPU", cpuLine, nil, kw, pal))
+		printLines(w, boxKV("Доля ядра", allocLine, pctCol, kw, pal))
+		printLines(w, boxKV("Шифрование AEAD", aeadLine, pal.cyan, kw, pal))
+		printLines(w, boxKV("Скорость ОЗУ", ramLine, nil, kw, pal))
 	}
 
 	if b.DiskSkippedReason != "" {
-		_, _ = fmt.Fprintf(w, "  %-22s %s\n", "Disk I/O:", pal.yellow(b.DiskSkippedReason))
+		printLines(w, boxKV("Disk I/O", b.DiskSkippedReason, pal.yellow, kw, pal))
+		_, _ = fmt.Fprintln(w, boxBottom(pal))
 		return
 	}
 	if len(b.DiskBlocks) > 0 {
-		_, _ = fmt.Fprintf(w, "  %-22s %s\n", "Disk I/O ("+b.DiskMechanism+"):", "")
+		_, _ = fmt.Fprintln(w, boxSub("Disk I/O ("+b.DiskMechanism+")", pal))
+		// Columns (72 inner runes): Block(6) + " " + Mode(13) + " " + Read(25) + " " + Write(25) = 72
+		th := cellLeft("Block", 6) + " " +
+			cellLeft("Pattern", 13) + " " +
+			cellRight("Read (IOPS)", 25) + " " +
+			cellRight("Write (IOPS)", 25)
+		_, _ = fmt.Fprintln(w, boxRow(pal.dim(th), pal))
 		for _, d := range b.DiskBlocks {
-			_, _ = fmt.Fprintf(w, "    %-6s %-13s  Read: %7.1f MB/s (%7.0f IOPS)  |  Write: %7.1f MB/s (%7.0f IOPS)\n",
-				strings.ToUpper(d.BlockSize), d.Mode, d.ReadMBps, d.ReadIOPS, d.WriteMBps, d.WriteIOPS)
+			rCell := fmt.Sprintf("%.1f MB/s (%5.0f)", d.ReadMBps, d.ReadIOPS)
+			wCell := fmt.Sprintf("%.1f MB/s (%5.0f)", d.WriteMBps, d.WriteIOPS)
+			row := cellLeft(strings.ToUpper(d.BlockSize), 6) + " " +
+				cellLeft(d.Mode, 13) + " " +
+				padLeft(pal.green(rCell), 25) + " " +
+				padLeft(pal.cyan(wCell), 25)
+			_, _ = fmt.Fprintln(w, boxRow(row, pal))
 		}
 	}
+	_, _ = fmt.Fprintln(w, boxBottom(pal))
+}
+
+func printLines(w io.Writer, lines []string) {
+	for _, ln := range lines {
+		_, _ = fmt.Fprintln(w, ln)
+	}
+}
+
+func onOff(v bool) string {
+	if v {
+		return "on"
+	}
+	return "off"
 }
 
 func humanBytes(b uint64) string {
@@ -696,16 +1144,6 @@ func humanBytes(b uint64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %ciB", float64(b)/float64(div), "KMGTPE"[exp])
-}
-
-func truncateStr(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	if maxLen <= 2 {
-		return s[:maxLen]
-	}
-	return s[:maxLen-1] + "~"
 }
 
 func emptyDash(s string) string {
