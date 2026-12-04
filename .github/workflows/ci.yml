@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Test, Lint & Cross-Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: ShellCheck
+        run: shellcheck scripts/*.sh
+
+      - name: Unit tests
+        run: go test -v ./...
+
+      - name: Race detector tests
+        run: go test -count=1 -race ./...
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: latest
+          install-mode: goinstall
+          args: --timeout=5m
+
+      - name: Verify static cross-compilation (amd64 + arm64)
+        run: make release-local

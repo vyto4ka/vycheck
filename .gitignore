@@ -1,0 +1,5 @@
+/vycheck
+/dist/
+*.test
+*.out
+coverage.txt
